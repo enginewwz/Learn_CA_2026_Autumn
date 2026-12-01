@@ -76,3 +76,4 @@ timing_report.txt
 
 # rm local testbench
 local_testbench/
+chiplab_testbench/
