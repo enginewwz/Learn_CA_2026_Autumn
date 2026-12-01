@@ -5,8 +5,12 @@ module br(
     input  wire [31:0] offs,     // i16 << 2
     input  wire [ 6:0] br_op,    // one-hot branch select
     input  wire        valid,    // this stage really holds a branch
+    input  wire        pred,     // the branch predictor said "taken" at fetch
+    input  wire [31:0] pred_tgt, // ... and this target
     output wire        taken,
-    output wire [31:0] target
+    output wire [31:0] target,   // base + offs
+    output wire        miss,     // the prediction was wrong: flush + redirect
+    output wire [31:0] redir_pc  // where to fetch after a miss
 );
 
 // br_op bit positions: one-hot branch select
@@ -16,7 +20,7 @@ localparam BLT  = 2;
 localparam BGE  = 3;
 localparam BLTU = 4;
 localparam BGEU = 5;
-localparam JIRL = 6;
+localparam JIRL = 6;    // unconditional (b / bl / jirl)
 
 // carry-lookahead combine of two adjacent (G, P) groups:
 //   {G,P} = {Ghi | (Phi & Glo), Phi & Plo}
@@ -76,5 +80,14 @@ assign taken  = valid & ( (br_op[BEQ]  &   eq   ) | (br_op[BNE]  & ~ eq   )
                         |  br_op[JIRL] );
 
 assign target = base + offs;
+
+// The prediction is right only when the direction *and* (for a taken
+// prediction) the target agree: a jirl target comes from rj and changes with
+// the caller, so the BTB can only remember the last one -- the compare catches
+// it instead of running away on the old target.
+assign miss     = valid & ((taken ^ pred) | (taken & (target != pred_tgt)));
+// where the fetch has to go: the real target, or pc + 4 when the branch fell
+// through (base is the pc for everything but jirl, which is always taken)
+assign redir_pc = taken ? target : (base + 32'h4);
 
 endmodule

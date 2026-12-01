@@ -56,6 +56,12 @@ foreach xci $IpXciList {
 # RAMs; clkb is tied to clk in dcache.v, the two ports are not independent)
 # local_testbench/cache_ram_sim.v is the iverilog stand-in for the same
 # contract.
+#
+# bp.v (branch predictor, not wired into the core yet) adds three more pseudo
+# dual port RAMs, same contract:
+#   btb_tgt  : 512 x 30  (BTB target va[31:2])
+#   btb_tag  : 512 x 21  (BTB {va[31:12], type})
+#   bht      : 2048 x  2 (BHT 2bit counter, one table per pc[2])
 proc make_cache_ram {name width depth mode ports} {
     global ScriptDir
     if {[file exists $ScriptDir/../rtl/xilinx_ip/$name/$name.xci]} {
@@ -102,10 +108,14 @@ make_cache_ram inst_ram 512  64 WRITE_FIRST sp
 make_cache_ram tagvd64   22  64 NO_CHANGE   sp
 make_cache_ram data_ram  32 256 NO_CHANGE   sdp
 make_cache_ram tagvd     22 256 NO_CHANGE   sdp
+make_cache_ram btb_tgt   30 512 NO_CHANGE   sdp
+make_cache_ram btb_tag   21 512 NO_CHANGE   sdp
+make_cache_ram bht        2 2048 NO_CHANGE  sdp
 
 # Fail loudly if any IP did not make it into the project, instead of letting
 # synthesis/simulation report "module not found" much later.
-foreach ip {axi_ram clk_pll axi_crossbar_1x2 inst_ram data_ram tagvd tagvd64} {
+foreach ip {axi_ram clk_pll axi_crossbar_1x2 inst_ram data_ram tagvd tagvd64 \
+            btb_tgt btb_tag bht} {
     if {[llength [get_ips -quiet $ip]] == 0} {
         error "IP '$ip' is missing from the project (see the messages above)"
     }

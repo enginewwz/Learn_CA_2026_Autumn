@@ -173,9 +173,26 @@ reg         pc_redirected;
 reg  [31:0] redirected_pc_reg;
 wire        sel_era, sel_eentry, sel_wb_seq, sel_br, sel_cur_br, sel_seq;
 
+// branch predictor: the address that enters IF is looked up one cycle early, so
+// its prediction / counters / targets arrive together with the fetch in IF
+wire        if_pred_0, if_pred_1;   // the pair's two words are predicted taken
+wire [ 1:0] if_bht_0,  if_bht_1;    // their 2bit counters, read at the fetch
+wire [31:0] if_tgt_0,  if_tgt_1;    // their predicted targets
+wire        if_pair;                // this fetch really returns two words
+wire [31:0] if_pred_nextpc;         // fetch address the prediction asks for
+// resolved branch (slot 0) vs the prediction: redirect + kill if they differ
+wire        br_miss_id_0;
+wire [31:0] br_redir_pc_id_0;
+wire        id_br_is_0, id_br_cond_0, id_br_resolve_0, id_br_wr_0;
+wire [ 1:0] id_bht_new_0;
+
 // ID queue
 reg  [31:0] inst_id_0, inst_id_1, inst_id_2;
 reg  [12:0] excp_id_0, excp_id_1, excp_id_2;
+// the prediction made when this instruction was fetched, carried with it
+reg         pred_id_0, pred_id_1, pred_id_2;
+reg  [ 1:0] bht_id_0,  bht_id_1,  bht_id_2;
+reg  [31:0] pred_tgt_id_0, pred_tgt_id_1, pred_tgt_id_2;
 wire [ 1:0] id_deq, id_occ, id_tail, id_fill_req, id_fill_cnt;
 wire        id_fill, id_fill_0, id_fill_1, id_room, id_head_move;
 wire        id_fill_norm, id_fill_seq, id_fill_seq_pair;
@@ -187,6 +204,12 @@ wire [12:0] id_shift_excp_0, id_shift_excp_1, id_shift_excp_2;
 wire [31:0] id_fill_pc_0,    id_fill_pc_1;
 wire [31:0] id_fill_inst_0,  id_fill_inst_1;
 wire [12:0] id_fill_excp_0,  id_fill_excp_1;
+wire        id_fill_pred_0,  id_fill_pred_1;
+wire [ 1:0] id_fill_bht_0,   id_fill_bht_1;
+wire [31:0] id_fill_ptgt_0,  id_fill_ptgt_1;
+wire        id_shift_pred_0, id_shift_pred_1, id_shift_pred_2;
+wire [ 1:0] id_shift_bht_0,  id_shift_bht_1,  id_shift_bht_2;
+wire [31:0] id_shift_ptgt_0, id_shift_ptgt_1, id_shift_ptgt_2;
 wire        id_issue_0, id_issue_1, id_issue_1_ok;
 
 // ID decode, slot 0
@@ -404,13 +427,13 @@ wire [TOTAL_STAGE_WIDTH-1:0] next_valid_0, next_valid_1, next_valid_2;
 
 // ---- flush: only slot 0 can raise one -------------------------------------
 //   wb_flush      : slot 0 in WB reports an exception / ertn / tlb / cacop
-//   br_taken_id_0 : slot 0 in ID takes a branch
+//   br_miss_id_0  : slot 0 in ID resolves a branch the prediction got wrong
 assign flush   = wb_flush      ? 4'b0111 :    // IF / ID / MEM die, WB keeps going
-                 br_taken_id_0 ? 4'b0001 :    // only the wrong-path fetch dies
+                 br_miss_id_0  ? 4'b0001 :    // only the wrong-path fetch dies
                                  4'b0000;
 
 // slot 1 / slot 2 should flush when slot0 flushs at wb/id --> as they are younger than slot 0
-assign flush_slot_1_2 = flush | {wb_flush, 1'b0, br_taken_id_0, 1'b0};
+assign flush_slot_1_2 = flush | {wb_flush, 1'b0, br_miss_id_0, 1'b0};
 
 assign cur_valid_0 = valid_0 & ~ flush;
 assign cur_valid_1 = valid_1 & ~ flush_slot_1_2;
@@ -475,25 +498,33 @@ assign preif_req  = ~ preif_adef;
 // can the fetch in flight return two words?  It must not cross the 64B icache
 // line (word 15 is the last one) and it must be cacheable (an uncached fetch is
 // one bridge beat, so it can never return the second word)
-assign if_fetch_single = (& pc_0[IF][5:2]) | ~ (if_mat == 2'b01) | if_excp;
+assign if_pair = ~ ((& pc_0[IF][5:2]) | ~ (if_mat == 2'b01) | if_excp);
+
+// the first word is a predicted taken branch: only it goes to ID (the pc + 4
+// slot is a bubble) and the next fetch is the predicted target
+assign if_fetch_single = ~ if_pair | if_pred_0;
 
 assign seq_pc = pc_0[IF] + (if_fetch_single ? 32'h4 : 32'h8);
+
+// predicted next fetch: the second word of the pair may be the taken branch
+assign if_pred_nextpc = if_pred_0            ? if_tgt_0 :
+                        (if_pair & if_pred_1) ? if_tgt_1 : seq_pc;
 
 assign sel_era      = wb_ertn;
 assign sel_eentry   = wb_excp;
 assign sel_wb_seq   = ~ wb_excp_ertn & wb_crmd_tlb_cacop;
 assign sel_br       = ~ wb_excp_ertn & ~ wb_crmd_tlb_cacop & pc_redirected;
-assign sel_cur_br   = ~ wb_excp_ertn & ~ wb_crmd_tlb_cacop & ~ pc_redirected & br_taken_id_0;
-assign sel_seq      = ~ (wb_excp_ertn | wb_crmd_tlb_cacop | pc_redirected | br_taken_id_0);
+assign sel_cur_br   = ~ wb_excp_ertn & ~ wb_crmd_tlb_cacop & ~ pc_redirected & br_miss_id_0;
+assign sel_seq      = ~ (wb_excp_ertn | wb_crmd_tlb_cacop | pc_redirected | br_miss_id_0);
 
 assign nextpc       = ({32{sel_era    }} & era_o                ) |
                       ({32{sel_eentry }} & excp_entry           ) |
                       ({32{sel_wb_seq }} & (pc_0[WB] + 32'h4)   ) |
                       ({32{sel_br     }} & redirected_pc_reg    ) |
-                      ({32{sel_cur_br }} & br_target_id_0       ) |
-                      ({32{sel_seq    }} & seq_pc               );
+                      ({32{sel_cur_br }} & br_redir_pc_id_0     ) |
+                      ({32{sel_seq    }} & if_pred_nextpc       );
 
-assign pc_redirect = br_taken_id_0 | wb_excp_ertn | wb_crmd_tlb_cacop;
+assign pc_redirect = br_miss_id_0 | wb_excp_ertn | wb_crmd_tlb_cacop;
 
 always @(posedge clk) begin
     if (reset) begin
@@ -584,6 +615,15 @@ assign id_shift_inst_2 = (id_deq == 2'd0) ? inst_id_2 : 32'b0;
 assign id_shift_excp_0 = (id_deq == 2'd0) ? excp_id_0 : (id_deq == 2'd1) ? excp_id_1 : excp_id_2;
 assign id_shift_excp_1 = (id_deq == 2'd0) ? excp_id_1 : (id_deq == 2'd1) ? excp_id_2 : 13'b0;
 assign id_shift_excp_2 = (id_deq == 2'd0) ? excp_id_2 : 13'b0;
+assign id_shift_pred_0 = (id_deq == 2'd0) ? pred_id_0 : (id_deq == 2'd1) ? pred_id_1 : pred_id_2;
+assign id_shift_pred_1 = (id_deq == 2'd0) ? pred_id_1 : (id_deq == 2'd1) ? pred_id_2 : 1'b0;
+assign id_shift_pred_2 = (id_deq == 2'd0) ? pred_id_2 : 1'b0;
+assign id_shift_bht_0  = (id_deq == 2'd0) ? bht_id_0  : (id_deq == 2'd1) ? bht_id_1  : bht_id_2;
+assign id_shift_bht_1  = (id_deq == 2'd0) ? bht_id_1  : (id_deq == 2'd1) ? bht_id_2  : 2'b0;
+assign id_shift_bht_2  = (id_deq == 2'd0) ? bht_id_2  : 2'b0;
+assign id_shift_ptgt_0 = (id_deq == 2'd0) ? pred_tgt_id_0 : (id_deq == 2'd1) ? pred_tgt_id_1 : pred_tgt_id_2;
+assign id_shift_ptgt_1 = (id_deq == 2'd0) ? pred_tgt_id_1 : (id_deq == 2'd1) ? pred_tgt_id_2 : 32'b0;
+assign id_shift_ptgt_2 = (id_deq == 2'd0) ? pred_tgt_id_2 : 32'b0;
 
 assign id_shift_valid = {cur_valid_2[ID], cur_valid_1[ID], cur_valid_0[ID]} >> id_deq;
 
@@ -594,6 +634,12 @@ assign id_fill_excp_0 = if_excp_cause;
 assign id_fill_pc_1   = {pc_0[IF][31:6], pc_0[IF][5:0] + 6'h4};
 assign id_fill_inst_1 = inst_rdata_1;
 assign id_fill_excp_1 = 13'h0;
+assign id_fill_pred_0 = if_pred_0;
+assign id_fill_pred_1 = if_pred_1;
+assign id_fill_bht_0  = if_bht_0;
+assign id_fill_bht_1  = if_bht_1;
+assign id_fill_ptgt_0 = if_tgt_0;
+assign id_fill_ptgt_1 = if_tgt_1;
 
 // slot next_valid: everything from id_tail up is the freed tail, filled with
 // the fetched pair (the second half may be the bubble)
@@ -617,6 +663,16 @@ always @(posedge clk) begin
             pc_2      <= 32'b0;
             inst_id_2 <= 32'h0340_0000; // nop
             excp_id_2 <= 13'b0;
+
+            pred_id_0 <= id_fill_pred_0;
+            pred_id_1 <= id_fill_pred_1;
+            pred_id_2 <= 1'b0;
+            bht_id_0  <= id_fill_bht_0;
+            bht_id_1  <= id_fill_bht_1;
+            bht_id_2  <= 2'b0;
+            pred_tgt_id_0 <= id_fill_ptgt_0;
+            pred_tgt_id_1 <= id_fill_ptgt_1;
+            pred_tgt_id_2 <= 32'b0;
         end
         2'd1: begin
             pc_0[ID]  <= id_shift_pc_0;
@@ -630,6 +686,16 @@ always @(posedge clk) begin
             pc_2      <= id_fill_pc_1;
             inst_id_2 <= id_fill_inst_1;
             excp_id_2 <= id_fill_excp_1;
+
+            pred_id_0 <= id_shift_pred_0;
+            pred_id_1 <= id_fill_pred_0;
+            pred_id_2 <= id_fill_pred_1;
+            bht_id_0  <= id_shift_bht_0;
+            bht_id_1  <= id_fill_bht_0;
+            bht_id_2  <= id_fill_bht_1;
+            pred_tgt_id_0 <= id_shift_ptgt_0;
+            pred_tgt_id_1 <= id_fill_ptgt_0;
+            pred_tgt_id_2 <= id_fill_ptgt_1;
         end
         default: begin  // 2'd2 or 2'd3
             pc_0[ID]  <= id_shift_pc_0;
@@ -643,6 +709,16 @@ always @(posedge clk) begin
             pc_2      <= id_shift_pc_2;
             inst_id_2 <= id_shift_inst_2;
             excp_id_2 <= id_shift_excp_2;
+
+            pred_id_0 <= id_shift_pred_0;
+            pred_id_1 <= id_shift_pred_1;
+            pred_id_2 <= id_shift_pred_2;
+            bht_id_0  <= id_shift_bht_0;
+            bht_id_1  <= id_shift_bht_1;
+            bht_id_2  <= id_shift_bht_2;
+            pred_tgt_id_0 <= id_shift_ptgt_0;
+            pred_tgt_id_1 <= id_shift_ptgt_1;
+            pred_tgt_id_2 <= id_shift_ptgt_2;
         end
     endcase
 end
@@ -927,6 +1003,7 @@ assign id_rf_raddr2_0 = src_reg_is_rd ? rd : rk;
 
 id_alu_mul_decoder u_decoder_slot1(
     .inst        (inst_id_1       ),
+    .pred_taken  (pred_id_1       ),   // a predicted branch must go to slot 0
     .legal       (id_legal_1      ),
     .alu_op      (id_alu_op_1     ),
     .md_op       (id_md_op_1      ),
@@ -982,9 +1059,52 @@ br u_br(
     .offs   (id_br_offs_0   ),
     .br_op  (id_br_op_0     ),
     .valid  (id_br_valid    ),
+    .pred   (pred_id_0      ),
+    .pred_tgt (pred_tgt_id_0),
     .taken  (br_taken_id_0  ),
-    .target (br_target_id_0 )
+    .target (br_target_id_0 ),
+    .miss   (br_miss_id_0   ),
+    .redir_pc (br_redir_pc_id_0)
 );
+
+// ===========================================================================
+// ID: branch predictor update
+// ---------------------------------------------------------------------------
+//   The BTB/BHT is written when the branch really resolves (id_br_valid is a
+//   one cycle pulse per instruction): the entry learns the target / type, the
+//   counter steps by the real direction.  The prediction that was made at the
+//   branch's own fetch is carried along in the ID slot; a disagreement kills
+//   the wrong-path fetch and redirects (taken -> target, not taken -> pc + 4).
+// ===========================================================================
+assign id_br_is_0      = inst_b | inst_bl | inst_jirl
+                       | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+assign id_br_cond_0    = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+// br already reports the miss (direction / target vs prediction) and the
+// redirect pc, so the update below only needs the branch's own target
+assign id_br_resolve_0 = id_br_valid & id_br_is_0 & ~ wb_flush;
+assign id_br_wr_0      = id_br_resolve_0;
+assign id_bht_new_0    = br_taken_id_0
+                       ? ((bht_id_0 == 2'b11) ? 2'b11 : bht_id_0 + 2'b01)
+                       : ((bht_id_0 == 2'b00) ? 2'b00 : bht_id_0 - 2'b01);
+
+bp u_bp(
+    .clk       (clk                 ),
+    .reset     (reset               ),
+    .flush     (wb_flush            ),
+    .preif_va  (nextpc              ),
+    .allow     (allow[IF]           ),
+    .pred      ({if_pred_1, if_pred_0}),
+    .bht_0     (if_bht_0            ),
+    .bht_1     (if_bht_1            ),
+    .tgt_0     (if_tgt_0            ),
+    .tgt_1     (if_tgt_1            ),
+    .wr_en     (id_br_wr_0          ),
+    .wr_pc     (pc_0[ID]            ),
+    .wr_type   (id_br_cond_0        ),
+    .wr_target (br_target_id_0      ),
+    .wr_bht    (id_bht_new_0        )
+);
+
 
 // ===========================================================================
 // ID: forwarding (MEM slot 0 / slot 1 -> ID)

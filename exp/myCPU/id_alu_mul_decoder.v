@@ -1,5 +1,6 @@
 module id_alu_mul_decoder(
     input  wire [31:0] inst,
+    input  wire        pred_taken,   // the branch predictor marked it taken
     output wire        legal,        // alu or mul: slot 1 may issue it
 
     output wire [11:0] alu_op,
@@ -85,11 +86,15 @@ wire alu_rr;     // R-type ALU: both sources are registers
 assign alu_rr = inst_add_w | inst_sub_w | inst_slt | inst_sltu | inst_nor | inst_and
               | inst_or | inst_xor | inst_sll_w | inst_srl_w | inst_sra_w;
 
-assign legal = alu_rr
+assign legal = (alu_rr
              | inst_slli_w | inst_srli_w | inst_srai_w | inst_addi_w
              | inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori
              | inst_lu12i_w | inst_pcaddu12i
-             | inst_mul_w | inst_mulh_w | inst_mulh_wu;
+             | inst_mul_w | inst_mulh_w | inst_mulh_wu) & ~ pred_taken;
+
+// a predicted taken branch has to be resolved in slot 0 (b / bl / jirl / bcc
+// are all illegal in slot 1 anyway; this also keeps a stale prediction from
+// co-issuing)
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_pcaddu12i;
 assign alu_op[ 1] = inst_sub_w;

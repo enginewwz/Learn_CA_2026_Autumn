@@ -2,7 +2,7 @@
 
 ```
 exp/
-  myCPU/          设计源码（11 个 .v）——唯一会被综合的东西
+  myCPU/          设计源码（12 个 .v）——唯一会被综合的东西
   module_verify/  单元验证：cache_verify / div_verify / mul_verify / tlb_verify（留在原处）
   soc_verify/     SoC 级 testbench + Vivado 工程（golden trace 回归）
   func/           测试程序（汇编 -> inst_ram.mif）
