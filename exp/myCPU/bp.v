@@ -129,8 +129,8 @@ assign bht_0 = allow_r ? (rd_sel_r ? bht_odd  : bht_even) : 2'b0;
 assign bht_1 = allow_r ? (rd_sel_r ? bht_even : bht_odd)  : 2'b0;
 
 // conditional branch: the counter MSB is the direction, unconditional: taken
-assign pred[0] = allow_r & hit_pc  & (tt_pc [0] | bht_0[1]);
-assign pred[1] = allow_r & hit_pc4 & (tt_pc4[0] | bht_1[1]);
+assign pred[0] = allow_r & hit_pc  & (tt_pc [0] ? bht_0[1] : 1'b1);
+assign pred[1] = allow_r & hit_pc4 & (tt_pc4[0] ? bht_1[1] : 1'b1);
 
 // BTB/BHT tables
 btb_tgt u_tgt_even(
