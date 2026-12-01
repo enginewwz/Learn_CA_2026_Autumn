@@ -64,6 +64,7 @@ reg [255:0] lru_table;
 initial lru_table = 256'b0;
 
 reg  [11:0] last_va;
+reg  [19:0] lookup_tag;  // tag of the line the lookup read out
 reg         lru_r;      // lru_table[index] of the lookup in flight
 
 // read / write of the same entry in the same cycle case
@@ -214,7 +215,16 @@ end
 // only one cycle later in cache_lookup, where lookup_sel_reg still holds the way.
 // va is the line of interest in both, so it gives the index.
 assign lookup_d    = lookup_sel_wire ? rtagvd_d[1] : rtagvd_d[0];
-assign lookup_pa   = {lookup_sel_reg ? rtagvd_tag[1] : rtagvd_tag[0], last_index, 4'b0};
+// The write-back address needs the line's tag, but a dcache cacop invalidates
+// that very entry in the cycle it is read out (the invalidate is in the same
+// TLB_ACC cycle as the full-line read), and a pseudo dual port RAM has no
+// read/write bypass: a same-address read while writing is undefined.  Latch
+// the tag with the read, i.e. before the invalidate lands.
+always @(posedge clk) begin
+    if (lookup) lookup_tag <= lookup_sel_wire ? rtagvd_tag[1] : rtagvd_tag[0];
+end
+
+assign lookup_pa   = {lookup_tag, last_index, 4'b0};
 assign lookup_line = lookup_sel_reg ? rdata_way_line[1] : rdata_way_line[0];
 
 // RAM instances: pseudo dual port, clka/ena/wea/addra/dina write, clkb = clk

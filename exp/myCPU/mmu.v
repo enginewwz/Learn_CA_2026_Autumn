@@ -415,9 +415,13 @@ assign bridge_data_we    = wb_sel                             ? 4'b1111   // wri
                                                               : 4'b0;     // refill read
 assign bridge_data_wdata = wb_sel ? wb_line : {96'b0, mem_stdata};
 
-// MAT = coherent cached only; strongly / weakly ordered go straight to memory
+// MAT = coherent cached only; strongly / weakly ordered go straight to memory.
+// A cacop is never "direct": it targets a cache line, and the index class
+// addresses it with the va bits alone (the func tests pass va = 0x0 / 0x1,
+// which is not translated at all), while the hit class may well land on an
+// uncached page.  Either way the cache path (lookup / write-back) has to run.
 assign if_direct  = (if_mat  != 2'b01);
-assign mem_direct = (mem_mat != 2'b01);
+assign mem_direct = ~ mem_cacop & (mem_mat != 2'b01);
 
 // fetch path
 assign if_take = if_pre & if_allow;
