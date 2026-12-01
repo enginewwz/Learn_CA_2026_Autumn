@@ -38,16 +38,25 @@ foreach xci $IpXciList {
 # icache.v / dcache.v instantiate FOUR MORE RAMs that are not in
 # rtl/xilinx_ip; they used to live only in the git-ignored project/ tree that
 # this script deletes at the top.  Regenerate them as blk_mem_gen 8.4:
-#   inst_ram :  64 x 512, WRITE_FIRST  (64B icache line: 2-way x 64-set x 64B)
-#   data_ram : 256 x  32, NO_CHANGE    (16B dcache data bank)
-#   tagvd    : 256 x  22, NO_CHANGE    (dcache tag + valid + dirty)
-#   tagvd64  :  64 x  22, NO_CHANGE    (icache tag + valid + dirty)
-# All four are single port, one ena pin, no reset, read latency 1:
-#   clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0], douta[W-1:0]
-# (addra is 6 bits for the icache RAMs -- 64 sets -- and 8 for data_ram)
+#   inst_ram :  64 x 512, single port,      WRITE_FIRST (64B icache line)
+#   tagvd64  :  64 x  22, single port,      NO_CHANGE   (icache tag + valid + dirty)
+#   data_ram : 256 x  32, pseudo dual port, NO_CHANGE   (16B dcache data bank)
+#   tagvd    : 256 x  22, pseudo dual port, NO_CHANGE   (dcache tag + valid + dirty)
+#
+# The two dcache RAMs are *pseudo dual port* (= Vivado's Simple_Dual_Port_RAM):
+# a write port A plus a read port B, so dcache.v can write a store hit in the
+# same cycle it issues the next access's lookup.  A read of the address that
+# port A writes in that cycle returns the OLD contents -- blk_mem_gen has no
+# write-first path to port B and dcache.v bypasses the store data itself, so do
+# NOT enable any write-through option here.
+#   single port : clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0], douta[W-1:0]
+#   pseudo dual : clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0],
+#                 clkb, enb, addrb[A-1:0], doutb[W-1:0]
+# (addra/addrb are 6 bits for the icache RAMs -- 64 sets -- and 8 for the dcache
+# RAMs; clkb is tied to clk in dcache.v, the two ports are not independent)
 # local_testbench/cache_ram_sim.v is the iverilog stand-in for the same
 # contract.
-proc make_cache_ram {name width depth mode} {
+proc make_cache_ram {name width depth mode ports} {
     global ScriptDir
     if {[file exists $ScriptDir/../rtl/xilinx_ip/$name/$name.xci]} {
         puts "cache RAM IP $name: using checked-in ../rtl/xilinx_ip/$name/$name.xci"
@@ -55,28 +64,44 @@ proc make_cache_ram {name width depth mode} {
     }
     create_ip -name blk_mem_gen -vendor xilinx.com -library ip -version 8.4 \
               -module_name $name
-    set_property -dict [list \
-        CONFIG.Memory_Type {Single_Port_RAM} \
+    set Common [list \
         CONFIG.PRIM_type_to_Implement {BRAM} \
         CONFIG.Write_Width_A $width \
         CONFIG.Write_Depth_A $depth \
-        CONFIG.Read_Width_A $width \
-        CONFIG.Operating_Mode_A $mode \
         CONFIG.Enable_A {Use_ENA_Pin} \
-        CONFIG.Register_PortA_Output_of_Memory_Primitives {false} \
-        CONFIG.Use_RSTA_Pin {false} \
         CONFIG.Use_Byte_Write_Enable {false} \
         CONFIG.Enable_32bit_Address {false} \
         CONFIG.Load_Init_File {false} \
-    ] [get_ips $name]
+    ]
+    if {$ports eq "sdp"} {
+        set Cfg [concat $Common [list \
+            CONFIG.Memory_Type {Simple_Dual_Port_RAM} \
+            CONFIG.Read_Width_A $width \
+            CONFIG.Read_Width_B $width \
+            CONFIG.Write_Width_B $width \
+            CONFIG.Operating_Mode_A {NO_CHANGE} \
+            CONFIG.Enable_B {Use_ENB_Pin} \
+            CONFIG.Register_PortB_Output_of_Memory_Primitives {false} \
+            CONFIG.Use_RSTB_Pin {false} \
+        ]]
+    } else {
+        set Cfg [concat $Common [list \
+            CONFIG.Memory_Type {Single_Port_RAM} \
+            CONFIG.Read_Width_A $width \
+            CONFIG.Operating_Mode_A $mode \
+            CONFIG.Register_PortA_Output_of_Memory_Primitives {false} \
+            CONFIG.Use_RSTA_Pin {false} \
+        ]]
+    }
+    set_property -dict $Cfg [get_ips $name]
     generate_target {instantiation_template synthesis simulation} [get_ips $name]
-    puts "cache RAM IP $name: generated ($depth x $width, $mode)"
+    puts "cache RAM IP $name: generated ($depth x $width, $mode, $ports)"
 }
 
-make_cache_ram inst_ram 512 64 WRITE_FIRST
-make_cache_ram data_ram  32 256 NO_CHANGE
-make_cache_ram tagvd     22 256 NO_CHANGE
-make_cache_ram tagvd64   22  64 NO_CHANGE
+make_cache_ram inst_ram 512  64 WRITE_FIRST sp
+make_cache_ram tagvd64   22  64 NO_CHANGE   sp
+make_cache_ram data_ram  32 256 NO_CHANGE   sdp
+make_cache_ram tagvd     22 256 NO_CHANGE   sdp
 
 # Fail loudly if any IP did not make it into the project, instead of letting
 # synthesis/simulation report "module not found" much later.

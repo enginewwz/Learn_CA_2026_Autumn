@@ -181,7 +181,6 @@ wire         dc_lookup;
 wire         dc_write_req;
 wire [ 11:0] dc_write_va;
 wire [ 31:0] dc_write_data;
-wire         dc_rw_conflict;
 wire         dc_cacop_en, dc_cacop_hit_mode;
 wire         dc_refill_we;
 wire         dc_refill_dirty;
@@ -306,6 +305,9 @@ assign dc_va = dc_lu_now            ? mem_pre_addr[11:0]   // lookup for the acc
 assign dc_pt = (mem_state[idle] | mem_state[tlb_acc]) ? mem_addr[31:12]
                                                       : mem_line_addr_r[31:12];
 
+// a store hit writes the cache in the same cycle as this lookup (pseudo dual
+// port RAMs, dcache.v bypasses the stored word / dirty bit), so no rw conflict
+// stall is needed
 // the response of the lookup issued last cycle belongs to the access in MEM
 assign dc_read_use = mem_state[tlb_acc] & ~ mem_abort & ((dc_cacop & cacop_act) | (~ mem_cacop & ~ mem_direct));
 
@@ -468,11 +470,11 @@ end
 // mem path
 // a cacop has nothing left to refill once its write-back is drained: let it
 // leave MEM in that cycle so MEM_WRITEBACK goes straight to TLB_ACC.  Gated by
-// mem_cacop -- a normal miss must stay in MEM for MEM_READ / CACHE_REFILL,
-// otherwise the next access's lookup and the refill fight over the dcache port.
+// mem_cacop -- a normal miss must stay in MEM for MEM_READ / CACHE_REFILL
+// and does not hand a response to the next access.
 assign mem_pending = ~ mem_state[idle]
                    & ~(mem_state[cache_refill]  & mem_pre)
-                   & ~(mem_state[tlb_acc]       & (mem_abort | (mem_hit_done & ~ dc_rw_conflict)));
+                   & ~(mem_state[tlb_acc]       & (mem_abort | mem_hit_done));
 
 always @(*) begin
     case (mem_state)
@@ -489,8 +491,8 @@ always @(*) begin
             end
             else if (mem_direct)                        next_mem_state = DIRECT_ACC; // uncached page
             else if (dc_read_hit) begin
-                if (~ dc_rw_conflict & mem_pre)          next_mem_state = TLB_ACC;
-                else                                     next_mem_state = IDLE;       // lookup was dropped
+                if (mem_pre)                             next_mem_state = TLB_ACC;
+                else                                     next_mem_state = IDLE;
             end
             else if (should_write_back)                 next_mem_state = CACHE_LOOKUP;
             else                                        next_mem_state = MEM_READ;
@@ -638,9 +640,7 @@ assign dc_refill_merge = (mem_va[3:2] == 2'd0) ? {bridge_data_rdata[127: 32], dc
 // line itself, so it bypasses the 128-bit word-merge mux
 assign dc_refill_data = (| mem_wstrb) ? dc_refill_merge : bridge_data_rdata;
 
-// on a read/write conflict the write still wins, only the pipelined lookup
-// is dropped (and mem_pending keeps the next access away for one cycle)
-// store hit.
+// store hit: shares the cycle with the next access's lookup (see above)
 assign dc_write_req = mem_state[tlb_acc] & ~ mem_abort & ~ mem_cacop & ~ mem_direct & dc_read_hit
                     & (| mem_wstrb);                            // store hit
 
@@ -681,7 +681,6 @@ dcache u_dcache(
     .write_req          (dc_write_req       ),
     .write_va           (dc_write_va        ),
     .write_data         (dc_write_data      ),
-    .read_write_conflict(dc_rw_conflict     ),
     
     .cacop_en           (dc_cacop_en        ),
     .cacop_hit_mode     (dc_cacop_hit_mode  ),

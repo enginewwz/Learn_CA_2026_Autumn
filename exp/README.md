@@ -74,6 +74,6 @@ rm -rf exp/soc_verify/soc_bram/testbench/project      # 波形 + 编译出的 ge
 ## 4. 单元验证 / MMU
 
 - `exp/module_verify/{cache,div,mul,tlb}_verify/`：cache/div/mul/tlb 的单元验证，留在 `exp/`。
-- `local_testbench/mmu_verify/`：MMU 验证（16 个生成式测试，`./run.sh`）。
+- `local_testbench/mmu_verify/`：MMU 验证（18 个生成式测试，`./run.sh`）。
 - `local_testbench/axi_bridge_sim/`：AXI 桥本地仿真（当前 `sram_axi_bridge.v` 协议，
   random 400 PASS，剩少量 back-to-back/fetch 末尾 edge error）。
