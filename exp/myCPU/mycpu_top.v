@@ -1090,7 +1090,7 @@ assign id_bht_new_0    = br_taken_id_0
 bp u_bp(
     .clk       (clk                 ),
     .reset     (reset               ),
-    .flush     (wb_flush            ),
+    .flush     (wb_crmd_tlb_cacop   ),
     .preif_va  (nextpc              ),
     .allow     (allow[IF]           ),
     .pred      ({if_pred_1, if_pred_0}),
@@ -1357,6 +1357,8 @@ assign mem_map_wr   = csr_ctl_0[MEM][CSR_WE] & (csr_num_0[MEM] == CSR_CRMD
 
 assign mem_cacop_ic = mem_cacop & (cacop_code_0[2:0] == 3'd0) & allow[MEM];
 
+// the mapping changed (CSR / TLB) or the icache was invalidated: the predictor
+// is flushed by this, every one of them can change the code behind a va
 assign mem_crmd_tlb_cacop = mem_map_wr | mem_tlb | mem_cacop_ic;
 
 always @(posedge clk) begin
