@@ -226,7 +226,7 @@ wire [12:0] id_excp_decode_0, id_excp_cause_0;
 wire        id_src1_is_pc_0, id_src2_is_imm_0, id_csr_mask_ones_0;
 wire [ 4:0] id_rf_raddr1_0, id_rf_raddr2_0;
 wire [31:0] id_imm_0, id_src1_0, id_src2_0, alu_result_id_0;
-wire [11:0] alu_result_lo_id_0;     // slot 0 low half, for the dcache index
+wire [11:0] alu_result_adder_lo_id_0;     // slot 0 low half, for the dcache index
 wire        inst_cacop_0;
 
 // ID decode, slot 1 (alu / mul only) --> id_alu_mul_decoder module
@@ -1349,11 +1349,11 @@ assign id_src2_1 = id_src2_is_imm_1 ? id_imm_1 : id_fw2_data_1;
 // multiplier's Booth + Wallace tree collapses the product to (ws, wc) here.
 // Both results are registered into MEM at the ID/MEM edge.
 alu_slot0 u_alu_0(
-    .alu_op       (id_alu_op_0     ),
-    .src1         (id_src1_0       ),
-    .src2         (id_src2_0       ),
-    .alu_result   (alu_result_id_0 ),
-    .alu_result_lo(alu_result_lo_id_0)
+    .alu_op                 (id_alu_op_0                ),
+    .src1                   (id_src1_0                  ),
+    .src2                   (id_src2_0                  ),
+    .alu_result             (alu_result_id_0            ),
+    .alu_result_adder_lo    (alu_result_adder_lo_id_0   )
 );
 
 alu_slot1 u_alu_1(
@@ -1900,11 +1900,11 @@ mmu u_mmu(
 
     .if_pre_addr        (nextpc             ),   // VIPT index, one cycle early
     // only the low half
-    .mem_pre_addr       (alu_result_lo_id_0),
-    .mem_cacop          (mem_cacop          ),
-    .mem_cacop_code     (mem_cacop_code     ),
-    .if_mat             (if_mat             ),
-    .mem_mat            (mem_mat            ),
+    .mem_pre_addr       (alu_result_adder_lo_id_0   ),
+    .mem_cacop          (mem_cacop                  ),
+    .mem_cacop_code     (mem_cacop_code             ),
+    .if_mat             (if_mat                     ),
+    .mem_mat            (mem_mat                    ),
 
     .arid           (arid           ),
     .araddr         (araddr         ),

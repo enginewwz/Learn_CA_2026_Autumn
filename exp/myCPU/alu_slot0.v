@@ -7,10 +7,8 @@ module alu_slot0(
   input  wire [31:0] src1,
   input  wire [31:0] src2,
   output wire [31:0] alu_result,
-  // the low 12 bits alone, out of a 12bit adder: the slot-0 address is needed
-  // one cycle early for the dcache index, and it must not wait for the 20bit
-  // half (the carry into it) nor for the 32bit result mux
-  output wire [11:0] alu_result_lo
+  // only used for dcache index
+  output wire [11:0] alu_result_adder_lo
 );
 
 // control code decomposition: one bit per operation
@@ -74,26 +72,19 @@ assign early_result = ({32{op_and         }} & and_result)
                     | ({32{op_sll         }} & sll_result)
                     | ({32{op_srl | op_sra}} & sr_result);
 
-// add / sub / compare: split into a low 12bit and a high 20bit adder so the
-// low half (the cache index / offset of a load-store address) is ready early;
-// the high half only has to wait for the low carry, and that carry is what the
-// next cycle's tag compare needs anyway.
 //    sum_add         = a + b
 //    {ltu32,sum_sub} = {1'b0,a} - {1'b0,b}      (bit 32 = borrow = a <u b)
-wire [12:0] add_lo, sub_lo;     // [12] = carry / borrow out of the low half
-wire [20:0] add_hi, sub_hi;     // [20] = carry / borrow out of bit 31
+wire [12:0] add_lo;     // [12] = carry / borrow out of the low half
+wire [20:0] add_hi;     // [20] = carry / borrow out of bit 31
 wire [31:0] sum_add;
 wire [31:0] sum_sub;
 wire        ltu32;      //a <u b, = the borrow out of a - b
 
 assign add_lo = {1'b0, src1[11:0]} + {1'b0, src2[11:0]};
 assign add_hi = {1'b0, src1[31:12]} + {1'b0, src2[31:12]} + {20'b0, add_lo[12]};
-assign sub_lo = {1'b0, src1[11:0]} - {1'b0, src2[11:0]};
-assign sub_hi = {1'b0, src1[31:12]} - {1'b0, src2[31:12]} - {20'b0, sub_lo[12]};
+assign {ltu32, sum_sub} = {1'b0, src1} - {1'b0, src2};
 
 assign sum_add = {add_hi[19:0], add_lo[11:0]};
-assign sum_sub = {sub_hi[19:0], sub_lo[11:0]};
-assign ltu32   = sub_hi[20];
 
 wire cmp_bit;
 
@@ -109,9 +100,6 @@ assign alu_result = ({32{op_add}} & sum_add)
 
 // the same value, but only the 12 low bits of each candidate: no 20bit adder
 // and no 32bit mux on this path
-assign alu_result_lo = ({12{op_add}} & add_lo[11:0])
-                     | ({12{op_sub}} & sub_lo[11:0])
-                     | {11'b0, cmp_bit}
-                     | early_result[11:0];
+assign alu_result_adder_lo = add_lo[11:0];
 
 endmodule
