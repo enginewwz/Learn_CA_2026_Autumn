@@ -26,7 +26,7 @@ module mmu(
 
     // pre-addresses: low 12 bits to index the caches one cycle early
     input  wire [31:0] if_pre_addr,     // = nextpc   : enters IF  next cycle
-    input  wire [11:0] mem_pre_addr,    // ex_result low half: the cache index / offset
+    input  wire [11:0] mem_pre_va,    // ex_result low half: the cache index / offset
 
     // cacop
     input  wire        mem_cacop,          // a cacop is in MEM
@@ -113,11 +113,6 @@ localparam DIRECT_ACC       = 7'b1 << direct_acc;
 reg  [stagecnt - 1:0] if_state,      mem_state;
 reg  [stagecnt - 1:0] next_if_state, next_mem_state;
 
-reg  [31:0] if_line_addr_r, mem_line_addr_r;  // line address of the access in flight
-                                              // (the icache line is 64B, the dcache 16B;
-                                              //  both stay inside one 4KB page, so the
-                                              //  tag compare is still addr[31:12])
-
 // addresses
 wire [31:0] if_pa, mem_pa;
 wire [31:0] if_addr, mem_addr;
@@ -143,7 +138,6 @@ wire        if_direct, mem_direct;
 // refill line with the store bytes merged in
 wire [ 31:0] refill_bmask, refill_old_word;
 wire [ 31:0] dc_refill_word;
-wire [127:0] dc_refill_merge;
 
 wire        should_write_back;
 wire        wb_sel;
@@ -199,10 +193,7 @@ assign if_lu_now = (if_state[idle]         & if_take)
                  | (if_state[tlb_acc]      & (if_abort | (ic_read_hit & ~ if_direct)) & if_take)
                  | (if_state[cache_refill] & if_take);
 
-// an icache hit-invalidate compares the tag in phase 2, so the cacop has to
-// issue its own tag read in phase 1 (it owns the port in both phases).  It gets
-// its own port so read_req stays the fetch-only lookup -- last_va and the
-// registered LRU bit inside icache must not be touched by a cacop.
+// pre_if stage searching use
 assign ic_read_req     = if_lu_now & ~ ic_cacop;
 
 // address translation: dmw window > tlb entry > the va as it is
@@ -213,24 +204,6 @@ assign mem_pa = (mem_ps == 6'd21) ? {mem_ppn[19:9], mem_va[20:0]}
 
 assign if_addr  = if_dmw_hit  ? if_dmw_pa  : if_xlat  ? if_pa  : if_va;
 assign mem_addr = mem_dmw_hit ? mem_dmw_pa : mem_xlat ? mem_pa : mem_va;
-
-// latched: line address of the access in flight; TLB_ACC is the cycle this
-// access is translated, so its line and tag are valid exactly then (both read
-// paths run one cycle ahead of MEM / IF)
-always @(posedge clk) begin
-    if (reset) begin
-        if_line_addr_r  <= 32'b0;
-        mem_line_addr_r <= 32'b0;
-    end
-    else begin
-        if (if_state[tlb_acc]) begin
-            if_line_addr_r <= {if_addr[31:6], 6'b0};   // 64B icache line
-        end
-        if (mem_state[tlb_acc]) begin
-            mem_line_addr_r <= {mem_addr[31:4], 4'b0};  // 16B dcache line
-        end
-    end
-end
 
 // cacop: an icache cacop always takes two TLB_ACC cycles -- cycle 1 (cacop_read)
 // drains the port and reads the tagvd, cycle 2 (cacop_act) writes it, so the
@@ -248,19 +221,12 @@ assign ic_cacop      = mem_cacop & (mem_cacop_code[2:0] == 3'd0);
 assign dc_cacop      = mem_cacop & (mem_cacop_code[2:0] == 3'd1);
 assign cacop_op      = mem_cacop_code[4:3];             // 0 store tag / 1 index inv / 2 hit inv
 
-// store tag never writes back (initialisation); op1 / op2 write a dirty line
-// back first, but only for the dcache, and op2 only when it actually hit.  The
-// way to touch is the one the cache itself picked as the lookup: VA[Way-1:0]
-// (VA[0] for the two ways) for the index ops, the hit way for op2.
 assign cacop_wb      = ~ dc_cacop          ? 1'b0
                      : (cacop_op == 2'b00) ? 1'b0
                      : (cacop_op == 2'b10) ? (dc_read_hit & dc_lookup_d)
                                            : dc_lookup_d;
 
-// the icache is only driven by the fetch, so a cacop targeting it reads the
-// tagvd with its own port; the refill write is off meanwhile (see ic_refill_we),
-// so that read is the only access and the next cycle can write the tag.
-assign cacop_read      = mem_state[tlb_acc] & mem_cacop & ~ cacop_looked & ic_cacop;
+assign cacop_read      = mem_state[tlb_acc] & ~ cacop_looked & ic_cacop;
 assign ic_cacop_lookup = cacop_read;
 
 assign cacop_act       = mem_state[tlb_acc] & mem_cacop
@@ -276,39 +242,24 @@ assign dc_cacop_hit_mode = cacop_op[1];
 // cache ports
 //   lookup  : a request issued this cycle, the result is consumed next cycle
 //   read_use: the result of the request issued last cycle is consumed now
-assign ic_va = ic_refill_we      ? if_line_addr_r[11:0]   // refill write
-             : ic_cacop          ? mem_va    [11:0]        // cacop tag read + tagvd write
-                                 : if_pre_addr[11:0];      // fetch lookup, one cycle early
-assign ic_pt = ic_refill_we      ? if_line_addr_r[31:12]  // PA of the line being refilled
-             : ic_cacop          ? mem_addr[31:12]         // tag compare of the cacop
+assign ic_va = ic_cacop      ? mem_va       [11: 0]
+             : ic_refill_we  ? if_va        [11: 0] 
+                             : if_pre_addr  [11: 0];
+assign ic_pt = ic_cacop          ? mem_addr [31:12]         // tag compare of the cacop
                                  : if_addr  [31:12];
 
 // fetch: no result while an icache cacop owns the port / the fetch is uncached
 assign ic_read_use = if_state[tlb_acc] & ~ if_direct & ~ ic_cacop;
 
-// data: lookups are issued in IDLE / CACHE_REFILL (the access entering MEM),
-// in the response cycle of a cached hit (the next access), in the last
-// DIRECT_ACC cycle (the access after an uncached one) and in the last
-// MEM_WRITEBACK cycle of a cacop (which leaves MEM right there, so the next
-// access needs its response one cycle later).  A normal miss does not: it goes
-// on to MEM_READ / CACHE_REFILL, which issue the lookup themselves and would
-// clobber it.
 assign mem_hit_done = ~ mem_cacop & ~ mem_direct & dc_read_hit;
-assign dc_lu_now    = mem_pre
-                    & (mem_state[idle] | mem_state[cache_refill]
-                       | mem_state[tlb_acc] & (mem_hit_done | mem_abort));
+assign dc_lu_now    = mem_pre & (mem_state[idle] | mem_state[cache_refill]
+                    | mem_state[tlb_acc] & (mem_hit_done | mem_abort));
 
 assign dc_read_req = dc_lu_now;
-assign dc_va = dc_lu_now            ? mem_pre_addr          // lookup for the access in ID
-             : mem_state[tlb_acc]   ? mem_va       [11:0]   // translation / cacop response
-                                    : mem_line_addr_r[11:0]; // write-back / refill
-assign dc_pt = (mem_state[idle] | mem_state[tlb_acc]) ? mem_addr[31:12]
-                                                      : mem_line_addr_r[31:12];
 
-// a store hit writes the cache in the same cycle as this lookup (pseudo dual
-// port RAMs, dcache.v bypasses the stored word / dirty bit), so no rw conflict
-// stall is needed
-// the response of the lookup issued last cycle belongs to the access in MEM
+assign dc_va = dc_lu_now ? mem_pre_va : mem_va[11:0];
+assign dc_pt = mem_addr[31:12];
+
 assign dc_read_use = mem_state[tlb_acc] & ~ mem_abort & ((dc_cacop & cacop_act) | (~ mem_cacop & ~ mem_direct));
 
 assign dc_write_va  = mem_va[11:0];
@@ -321,21 +272,11 @@ assign dc_write_data = { mem_wstrb[3] ? mem_stdata[31:24] : dc_read_data[31:24],
                          mem_wstrb[1] ? mem_stdata[15: 8] : dc_read_data[15: 8],
                          mem_wstrb[0] ? mem_stdata[ 7: 0] : dc_read_data[ 7: 0] };
 
-// the whole line has to be read out before it is handed to the write-back: a
-// miss with a dirty victim, and a dcache cacop that will write its line back --
-// its own lookup only read the bank of the access, so the rest of the line is
-// not in the RAM outputs.  A plain hit needs nothing, an icache cacop never
-// touches this cache, and CACHE_LOOKUP then uses the outputs of this read (it
-// does not issue one of its own).
 assign dc_lookup = mem_state[tlb_acc] & ~ mem_direct & ~ mem_abort & should_write_back
                  & (~ mem_cacop ? ~ dc_read_hit        // miss, dirty victim
                                 : dc_cacop);           // cacop, dirty line
 
-// write-back: only the evicted line leaves the cache -- the LRU way of a miss,
-// or the single way a cacop selected before invalidating it.  The other way,
-// even if dirty, stays resident and is written back when it is evicted itself.
-// The cache itself has already picked that line (lookup_*), so the write-back
-// only forwards it in the cycle that hands it to the bridge.
+// write-back
 assign wb_sel  = mem_state[cache_lookup];
 assign wb_pa   = dc_lookup_pa;
 assign wb_line = dc_lookup_line;
@@ -363,14 +304,8 @@ assign if_wsel_1 = if_va[5:2] + 4'd1;
 // ---------------------------------------------------------------------------
 assign if_seq_mode = if_state[mem_read];
 
-// word 15 waits for the refill to finish (CACHE_REFILL feeds it), so the streamed
-// pc never steps out of the line: the counter's low 4 bits wrap to 0 at 16, and
-// "15 < 0" is false
 assign if_seq_get  = if_seq_mode & (if_va[5:2] < bridge_inst_beat[3:0]);
 
-// a pair needs the second word as well; (off+1) is a 4-bit add, so off=13 needs
-// beat 15 and off=14 needs 16 (impossible after the wrap) -- the pair can never
-// step over the line end, and the top turns a missing pair into a single fetch
 assign if_seq_pair = if_seq_get & ((if_va[5:2] + 4'd1) < bridge_inst_beat[3:0]);
 
 assign if_line_in = (if_state[cache_refill] | if_state[mem_read]);
@@ -381,23 +316,23 @@ assign if_rdata_0 = if_direct              ? bridge_inst_rdata[31:0]
                                            : ic_refill_data[{if_va[5:2], 5'b0} +: 32];
 
 // the pair is only returned when if_va + 4 is still inside the same 64B line
-// (a simple low-bit mux; the "nextpc" fetch just carries the same line) -- an
-// uncached fetch has one beat only, so it can never return a pair either
 assign if_rdata_1 = if_line_in             ? ic_refill_data[{if_wsel_1, 5'b0} +: 32]
                   : ic_read_hit            ? ic_read_data_1
-                                           : ic_refill_data[{if_wsel_1, 5'b0} +: 32];   // use valid to avoid dirty data
-assign mem_rdata = mem_direct             ? bridge_data_rdata[31:0]
+                                           : ic_refill_data[{if_wsel_1, 5'b0} +: 32];
+
+// an uncached fetch has one beat only, so it can never return a pair, 
+// thus no need to care about the return value when in direct mode
+assign mem_rdata = mem_direct              ? bridge_data_rdata[31:0]
                  : mem_state[cache_refill] ? dc_refill_data[{mem_va[3:2], 5'b0} +: 32]
-                 : dc_read_hit            ? dc_read_data
-                                          : dc_refill_data[{mem_va[3:2], 5'b0} +: 32];
+                 : dc_read_hit             ? dc_read_data
+                                           : dc_refill_data[{mem_va[3:2], 5'b0} +: 32];
 
 // bridge requests
 assign bridge_if_req   = if_state[tlb_acc] & ~ if_abort
                        & (if_direct | ~ ic_read_hit);    // refill read / uncached fetch
 // a refill reads the 16B line, an uncached fetch / access must use the exact
 // address (the bridge issues a single beat for those)
-assign bridge_if_addr  = if_state[tlb_acc] ? (if_direct ? if_addr : {if_addr[31:6], 6'b0})
-                                           : if_line_addr_r;
+assign bridge_if_addr  = if_direct ? if_addr : {if_addr[31:6], 6'b0};
 assign bridge_if_flush = if_abort;
 
 assign bridge_data_req = (mem_state[tlb_acc] & mem_direct & ~ mem_abort & ~ mem_cacop) // uncached access
@@ -408,8 +343,7 @@ assign bridge_data_req = (mem_state[tlb_acc] & mem_direct & ~ mem_abort & ~ mem_
                        | wb_sel;                                                       // write-back
 
 assign bridge_data_addr  = wb_sel ? wb_pa
-                         : mem_state[tlb_acc] ? (mem_direct ? mem_addr : {mem_addr[31:4], 4'b0})
-                                              : mem_line_addr_r;
+                         : mem_direct ? mem_addr : {mem_addr[31:4], 4'b0};
 assign bridge_data_we    = wb_sel                             ? 4'b1111   // write-back
                          : (mem_state[tlb_acc] & mem_direct)  ? mem_wstrb // uncached store
                                                               : 4'b0;     // refill read
@@ -429,7 +363,7 @@ assign if_take = if_pre & if_allow;
 // an icache cacop owns the icache port for its whole stay in MEM: hold IF so no
 // lookup is issued (and lost) while it is in flight
 assign if_pending = ic_cacop
-                  | (~ if_state[idle]
+                    | (~ if_state[idle]
                      & ~(if_state[tlb_acc]      & (if_abort | (ic_read_hit & ~ if_direct)))
                      & ~(if_state[cache_refill] & if_pre));
 
@@ -626,23 +560,25 @@ end
 // own the port, and the fetch will be re-fetched after the cacop's flush
 assign ic_refill_we = if_state[mem_read] & ~ bridge_if_pending & ~ if_direct & ~ ic_refill_kill
                     & ~ ic_refill_abandon;
-assign dc_refill_we = mem_state[mem_read] & ~ bridge_mem_pending & ~ mem_direct & ~ mem_cacop;
+                    
+assign dc_refill_we = mem_state[mem_read] & ~ bridge_mem_pending & ~ mem_direct;
 
 assign ic_refill_data = bridge_inst_rdata;
 
 // the store's word inside the line is mem_va[3:2] (mem_line_addr_r is the line base, so its low bits are always zero)
 assign refill_bmask    = {{8{mem_wstrb[3]}}, {8{mem_wstrb[2]}},
                           {8{mem_wstrb[1]}}, {8{mem_wstrb[0]}}};
+
 assign refill_old_word = bridge_data_rdata[{mem_va[3:2], 5'b0} +: 32];
+
 assign dc_refill_word  = (refill_bmask & mem_stdata)
                        | (~ refill_bmask & refill_old_word);
-assign dc_refill_merge = (mem_va[3:2] == 2'd0) ? {bridge_data_rdata[127: 32], dc_refill_word}
+
+// read will return raw bridge_data_rdata
+assign dc_refill_data =  (mem_va[3:2] == 2'd0) ? {bridge_data_rdata[127: 32], dc_refill_word}
                        : (mem_va[3:2] == 2'd1) ? {bridge_data_rdata[127: 64], dc_refill_word, bridge_data_rdata[ 31: 0]}
                        : (mem_va[3:2] == 2'd2) ? {bridge_data_rdata[127: 96], dc_refill_word, bridge_data_rdata[ 63: 0]}
                                                : {dc_refill_word, bridge_data_rdata[ 95: 0]};
-// only a store miss has bytes to merge into the line; a load miss is the memory
-// line itself, so it bypasses the 128-bit word-merge mux
-assign dc_refill_data = (| mem_wstrb) ? dc_refill_merge : bridge_data_rdata;
 
 // store hit: shares the cycle with the next access's lookup (see above)
 assign dc_write_req = mem_state[tlb_acc] & ~ mem_abort & ~ mem_cacop & ~ mem_direct & dc_read_hit

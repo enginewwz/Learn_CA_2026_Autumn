@@ -49,12 +49,14 @@ wire [21:0] wtagvd_data;
 
 wire [IDX_W-1:0]  last_index;
 reg  [2**IDX_W-1:0] lru_table;
+
+reg lru_r;
+
 // FPGA: no reset on the table; the power-up value is the configuration bit
 // instead.  It must still be defined for 4-state simulation.
 initial lru_table = {2**IDX_W{1'b0}};
 
 reg  [11:0] last_va;
-reg         lru_r;      // lru_table[index] of the lookup in flight
 
 // word select inside the line: the fetched instruction, and the second one of a
 // pair (wraps to 0 at the line end; the caller gates that case out)
@@ -110,22 +112,17 @@ assign tag_we_way[1] = cacop_we_way[1] | refill_we_way[1];
 
 // the lookup address / offset of the access whose response is consumed this cycle
 always @(posedge clk) begin
-    if (read_req) last_va <= va;
+    if (read_req)   last_va <= va;
 end
 
-// read the LRU bit together with the tag / data RAMs, one cycle before the
-// refill needs it.  If the response this cycle updates the LRU of the very set
-// being looked up, take that post-update value.
 always @(posedge clk) begin
-    if (reset)         lru_r <= 1'b0;
-    else if (read_req) lru_r <= (read_use & read_hit & (last_index == index))
-                              ? hit_way[0] : lru_table[index];
+    lru_r <= lru_table[last_index];
 end
 
 // LRU: only the access that consumes its lookup result may touch it
 always @(posedge clk) begin
     if (read_use & read_hit)            lru_table[last_index] <= hit_way[0];
-    else if (refill_we)                 lru_table[index] <= ~ lru_table[index];
+    else if (refill_we)                 lru_table[last_index] <= ~ lru_table[last_index];
 end
 
 tagvd64 u_tagvd_way0(

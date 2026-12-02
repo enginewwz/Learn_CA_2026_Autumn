@@ -65,7 +65,7 @@ initial lru_table = 256'b0;
 
 reg  [11:0] last_va;
 reg  [19:0] lookup_tag;  // tag of the line the lookup read out
-reg         lru_r;      // lru_table[index] of the lookup in flight
+reg         lru_r;
 
 // read / write of the same entry in the same cycle case
 wire        rw_same_index, rw_same_bank, bypass_rw_same_index;
@@ -173,20 +173,14 @@ always @(posedge clk) begin
     if (read_req) last_va <= va;
 end
 
-// read the LRU bit together with the tag / data RAMs: hit way / lookup way, the
-// store way, the refill way and every RAM address/enable then come from a flop
-// instead of from the 256:1 LRU mux inside the response cycle.  If the response
-// this cycle updates the LRU of the set being looked up, take the new value.
 always @(posedge clk) begin
-    if (reset)         lru_r <= 1'b0;
-    else if (read_req) lru_r <= (read_use & read_hit & (last_index == index))
-                              ? hit_way[0] : lru_table[index];
+    lru_r <= lru_table[last_index];
 end
 
 // LRU: only the access that consumes its lookup result may touch it
 always @(posedge clk) begin
     if (read_use & read_hit)            lru_table[last_index] <= hit_way[0];
-    else if (refill_we)                 lru_table[index] <= ~ lru_table[index];
+    else if (refill_we)                 lru_table[last_index] <= ~ lru_table[last_index];
 end
 
 // the entries the same-cycle lookup read before the write got there
@@ -203,7 +197,7 @@ end
 // for hit invalidate).  Held after the response cycle so the write-back
 // sequence keeps using the way that was chosen when the line was read out.
 assign lookup_sel_wire = cacop_en ? (cacop_hit_mode ? hit_way[1] : va[0])
-                    : lru_r;    // read / write hit case should not need to look up
+                    : lru_table[last_index];    // read / write hit case should not need to look up
 
 always @(posedge clk) begin
     if (reset)         lookup_sel_reg <= 1'b0;

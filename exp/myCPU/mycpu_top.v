@@ -1900,7 +1900,7 @@ mmu u_mmu(
 
     .if_pre_addr        (nextpc             ),   // VIPT index, one cycle early
     // only the low half
-    .mem_pre_addr       (alu_result_adder_lo_id_0   ),
+    .mem_pre_va         (alu_result_adder_lo_id_0   ),
     .mem_cacop          (mem_cacop                  ),
     .mem_cacop_code     (mem_cacop_code             ),
     .if_mat             (if_mat                     ),
