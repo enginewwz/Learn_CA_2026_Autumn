@@ -149,6 +149,7 @@ wire        mem_pending;       // from the mmu: this access should wait
 // MEM, where the product / quotient appears.
 reg         mul_pos_0, mul_pos_1, div_pos_0;
 wire        cur_mul_pos_0, cur_mul_pos_1, cur_div_pos_0;
+wire        div_stall;               // the divider is holding MEM this cycle
 wire        next_mul_pos_0, next_mul_pos_1, next_div_pos_0;
 
 // pc per slot, indexed by stage: pc_0[IF] is the fetch address; slot 2 only exists in ID.
@@ -500,7 +501,8 @@ assign cur_valid_2 = valid_2 & ~ flush_slot_2;
 //   ID/MEM : only slot 0 can hold the pipeline
 assign stall[IF]  = if_pending | ~ id_room;
 assign stall[ID]  = cur_valid_0[ID] & id_fw_pending_0;
-assign stall[MEM] = mem_pending | (cur_div_pos_0 & (div_busy | ~ div_started));
+assign div_stall   = cur_div_pos_0 & (div_busy | ~ div_started);
+assign stall[MEM] = mem_pending | div_stall;
 assign stall[WB]  = 1'b0;
 
 // ---- allow ----------------------------------------------------------------
@@ -1392,8 +1394,15 @@ assign premem_excp_cause_0 = id_excp_cause_0
                            | (premem_int_take ? (13'h1 << EXCP_INT) : 13'h0);
 // mem_pre is "the access that will enter MEM next cycle", and the mmu uses it
 // to keep its state machine running even while MEM is held.
+// mem_pre must mean "this access enters MEM at the next edge", exactly like the
+// ID -> MEM register update (allow[MEM] = ~stall[MEM]).  The divider holds MEM
+// with the mmu FSM still idle: without ~div_stall the FSM would start (and the
+// dcache would be looked up / refilled) for an access that is still waiting in
+// ID, using the stale mem_va of the divider (0) -- a bogus cache access that
+// evicts / refills a real line with garbage.
 assign premem_req   = cur_valid_0[ID] & ~ id_fw_pending_0
-                    & (id_mem_en_0 | inst_cacop_0) & ~ premem_excp_0;
+                    & (id_mem_en_0 | inst_cacop_0) & ~ premem_excp_0
+                    & ~ div_stall;
 
 always @(posedge clk) begin
     if (allow[MEM]) begin
