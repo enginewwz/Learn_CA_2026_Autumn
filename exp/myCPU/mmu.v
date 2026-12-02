@@ -26,7 +26,7 @@ module mmu(
 
     // pre-addresses: low 12 bits to index the caches one cycle early
     input  wire [31:0] if_pre_addr,     // = nextpc   : enters IF  next cycle
-    input  wire [31:0] mem_pre_addr,    // = ex_result: enters MEM next cycle
+    input  wire [11:0] mem_pre_addr,    // ex_result low half: the cache index / offset
 
     // cacop
     input  wire        mem_cacop,          // a cacop is in MEM
@@ -299,7 +299,7 @@ assign dc_lu_now    = mem_pre
                        | mem_state[tlb_acc] & (mem_hit_done | mem_abort));
 
 assign dc_read_req = dc_lu_now;
-assign dc_va = dc_lu_now            ? mem_pre_addr[11:0]   // lookup for the access in ID
+assign dc_va = dc_lu_now            ? mem_pre_addr          // lookup for the access in ID
              : mem_state[tlb_acc]   ? mem_va       [11:0]   // translation / cacop response
                                     : mem_line_addr_r[11:0]; // write-back / refill
 assign dc_pt = (mem_state[idle] | mem_state[tlb_acc]) ? mem_addr[31:12]

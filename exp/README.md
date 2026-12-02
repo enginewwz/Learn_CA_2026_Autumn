@@ -2,7 +2,7 @@
 
 ```
 exp/
-  myCPU/          设计源码（12 个 .v）——唯一会被综合的东西
+  myCPU/          设计源码（13 个 .v）——唯一会被综合的东西
   module_verify/  单元验证：cache_verify / div_verify / mul_verify / tlb_verify（留在原处）
   soc_verify/     SoC 级 testbench + Vivado 工程（golden trace 回归）
   func/           测试程序（汇编 -> inst_ram.mif）
@@ -28,7 +28,7 @@ local_testbench/  （在仓库根目录，不在 exp/ 下）
 
 | 测试台 | 条数 | 覆盖 | 编译命令 |
 | --- | --- | --- | --- |
-| `tb_alu.v` | 23092 | ALU 全操作 + **多热 `alu_op`**；参考模型按 LoongArch 语义手写，与实现结构无关 | `iverilog -g2005 -o /tmp/t exp/myCPU/alu.v local_testbench/tb_alu.v && vvp /tmp/t` |
+| `tb_alu.v` | 23092 | 两个 ALU 全操作 + **多热 `alu_op`**；slot0 的早出低 12 位与 slot1 都对照同一参考模型 | `iverilog -g2005 -o /tmp/t exp/myCPU/alu_slot0.v exp/myCPU/alu_slot1.v local_testbench/tb_alu.v && vvp /tmp/t` |
 | `tb_csr.v` | 62 | 每个 CSR 的复位值、掩码写/读回、同拍读旧值、计时器、中断 | `iverilog -g2005 -o /tmp/t exp/myCPU/csr.v local_testbench/tb_csr.v && vvp /tmp/t` |
 | `tb_mul_div.v` | 661 | mul + div 常规与边界（mul 的主回归） | `iverilog -g2005 -o /tmp/t exp/myCPU/tools.v exp/myCPU/mul.v exp/myCPU/div.v local_testbench/tb_mul_div.v && vvp /tmp/t` |
 | `tb_div_scan.v` | **201719** | div 的**独立**参考模型：20 万随机 + `b∈[1,256]` 全扫 + 8×8 网格 + 除零 + `INT_MIN`；另查 busy/done 协议与拍数 | `iverilog -g2005 -o /tmp/t exp/myCPU/tools.v exp/myCPU/div.v local_testbench/tb_div_scan.v && vvp /tmp/t`（约 1 分钟） |
