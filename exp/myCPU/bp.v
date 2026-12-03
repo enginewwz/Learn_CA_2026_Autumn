@@ -81,11 +81,20 @@ reg  [ 8:0] btb_idx_even_r, btb_idx_odd_r;
 wire        v_pc, v_pc4;
 
 always @(posedge clk) begin
-    rd_va_hi_r      <= rd_va_hi;
-    rd_sel_r        <= rd_sel;
-    allow_r         <= allow;
-    btb_idx_odd_r   <= btb_idx_odd;
-    btb_idx_even_r  <= btb_idx_even;
+    if (reset) begin
+        rd_va_hi_r     <= 20'b0;
+        rd_sel_r       <= 1'b0;
+        allow_r        <= 1'b0;
+        btb_idx_odd_r  <= 9'b0;
+        btb_idx_even_r <= 9'b0;
+    end
+    else begin
+        rd_va_hi_r      <= rd_va_hi;
+        rd_sel_r        <= rd_sel;
+        allow_r         <= allow;
+        btb_idx_odd_r   <= btb_idx_odd;
+        btb_idx_even_r  <= btb_idx_even;
+    end
 end
 
 assign v_pc    = rd_sel_r ? valid_odd [btb_idx_odd_r]   : valid_even[btb_idx_even_r];
