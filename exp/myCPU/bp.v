@@ -18,8 +18,9 @@
 //        the icache line.
 // write: one branch (slot 0) per cycle: write the BTB entry and, for a
 //        conditional branch, the 2bit counter (the caller provides the new
-//        value).  A read of the entry written in the same cycle sees the old
-//        entry: no write -> read bypass.
+//        value).  A read of the entry written in the same cycle returns the
+//        old tag / target / BHT; the valid bit is read in IF (one cycle later)
+//        and therefore sees the new write.
 module bp(
     input  wire        clk,
     input  wire        reset,       // clears the valid bits
