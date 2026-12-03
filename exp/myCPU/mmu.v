@@ -411,7 +411,7 @@ end
 // mem_cacop -- a normal miss must stay in MEM for MEM_READ / CACHE_REFILL
 // and does not hand a response to the next access.
 assign mem_pending = ~ mem_state[idle]
-                   & ~(mem_state[cache_refill]  & mem_pre)
+                   & ~ mem_state[cache_refill]
                    & ~(mem_state[tlb_acc]       & (mem_abort | mem_hit_done));
 
 always @(*) begin
