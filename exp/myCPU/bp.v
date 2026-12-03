@@ -74,29 +74,22 @@ assign rd_sel     = preif_va[2];            // which table holds preif_va
 // valid bits: plain flip-flops, set with the entry, cleared by reset / flush
 reg [511:0] valid_even, valid_odd;
 
-// the lookup result, one cycle later in IF.  The valid bits are read in the
-// lookup cycle, like the RAM addresses, so a read of the entry written in the
-// same cycle returns the old entry as well.
+// the lookup result, one cycle later in IF.
 reg  [19:0] rd_va_hi_r;
 reg         rd_sel_r, allow_r;
-reg         v_pc_r, v_pc4_r;
+reg  [ 8:0] btb_idx_even_r, btb_idx_odd_r;
+wire        v_pc, v_pc4;
 
 always @(posedge clk) begin
-    if (reset | flush) begin
-        rd_va_hi_r <= 20'b0;
-        rd_sel_r   <= 1'b0;
-        allow_r    <= 1'b0;
-        v_pc_r     <= 1'b0;
-        v_pc4_r    <= 1'b0;
-    end
-    else begin
-        rd_va_hi_r <= rd_va_hi;
-        rd_sel_r   <= rd_sel;
-        allow_r    <= allow;
-        v_pc_r     <= rd_sel ? valid_odd [btb_idx_odd]   : valid_even[btb_idx_even];
-        v_pc4_r    <= rd_sel ? valid_even[btb_idx_even]  : valid_odd [btb_idx_odd];
-    end
+    rd_va_hi_r      <= rd_va_hi;
+    rd_sel_r        <= rd_sel;
+    allow_r         <= allow;
+    btb_idx_odd_r   <= btb_idx_odd;
+    btb_idx_even_r  <= btb_idx_even;
 end
+
+assign v_pc    = rd_sel_r ? valid_odd [btb_idx_odd_r]   : valid_even[btb_idx_even_r];
+assign v_pc4   = rd_sel_r ? valid_even[btb_idx_even_r]  : valid_odd [btb_idx_odd_r];
 
 assign wr_even = wr_en & ~ wr_pc[2];
 assign wr_odd  = wr_en &   wr_pc[2];
@@ -118,8 +111,8 @@ assign tgt_pc4  = rd_sel_r ? tgt_even : tgt_odd;
 assign tt_pc    = rd_sel_r ? tt_odd   : tt_even;
 assign tt_pc4   = rd_sel_r ? tt_even  : tt_odd;
 
-assign hit_pc  = v_pc_r  & (tt_pc [TT_W-1:1] == rd_va_hi_r);
-assign hit_pc4 = v_pc4_r & (tt_pc4[TT_W-1:1] == rd_va_hi_r);
+assign hit_pc  = v_pc  & (tt_pc [TT_W-1:1] == rd_va_hi_r);
+assign hit_pc4 = v_pc4 & (tt_pc4[TT_W-1:1] == rd_va_hi_r);
 
 // the target is the entry's field, hit / allow are not gated into it: the
 // caller only uses it when pred says taken (and pred is allow gated)
