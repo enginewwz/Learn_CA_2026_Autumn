@@ -168,6 +168,9 @@ wire        if_seq_mode, if_seq_get, if_seq_pair;
 wire [12:0] if_excp_cause, if_fetch_cause;
 reg         adef_if;  // store preif adef
 wire        br_taken_id_0;
+wire [31:0] br_target_id_0;
+wire        br_miss_id_0;
+wire [31:0] br_redir_pc_id_0;
 wire        pc_redirect;
 reg         pc_redirected;
 reg  [31:0] redirected_pc_reg;
@@ -235,14 +238,10 @@ wire [31:0] id_br_offs_1, id_br_base_1;
 wire        id_br_valid_1;
 reg         id_br_sent_1;          // the slot-1 instruction already resolved
 wire        br_taken_id_1;
+wire [31:0] br_target_id_1;
+wire        br_miss_id_1;
+wire [31:0] br_redir_pc_id_1;
 wire        slot1_br_ok;
-// one shared br: the slot-0 / slot-1 inputs and the br outputs
-wire [31:0] id_br_src1, id_br_src2, id_br_base, id_br_offs;
-wire [ 6:0] id_br_op;
-wire        id_br_valid, id_br_pred;
-wire [31:0] id_pred_tgt;
-wire        br_taken;
-wire [31:0] br_target_id, br_redir_pc_id;
 // slot-1 branch update (resolved in ID, predictor written in the resolution cycle)
 wire        id_br_cond_1, id_br_resolve_1;
 wire [ 1:0] id_bht_new_1;
@@ -459,12 +458,14 @@ reg         br_pend_took;               // the branch left ID on that cycle
 reg         br_pend_1;                  // ... or from slot 1 (mutually exclusive)
 reg         br_pend_shift;              // the queue shifted >= 1: slot-1 ID lane must go
 
+assign br_miss_id = br_miss_id_0 | br_miss_id_1;
+
 always @(posedge clk) begin
     if (br_miss_id) begin
-        br_pend_tgt   <= br_redir_pc_id;
-        br_pend_1     <= br_miss_id & slot1_br_ok;
-        br_pend_took  <= slot1_br_ok ? id_issue_1 : id_issue_0;
-        br_pend_shift <= slot1_br_ok ? id_issue_0 : 1'b1;
+        br_pend_tgt   <= br_miss_id_1 ? br_redir_pc_id_1 : br_redir_pc_id_0;
+        br_pend_1     <= br_miss_id_1;
+        br_pend_took  <= br_miss_id_1 ? id_issue_1 : id_issue_0;
+        br_pend_shift <= br_miss_id_1 ? id_issue_0 : 1'b1;
     end
 end
 
@@ -1096,7 +1097,7 @@ assign id_issue_1_ok = DUAL_EN
                      & ~ id_csr_block_0;        // CSR class never pairs
 
 // ===========================================================================
-// ID: branch unit (one br shared by slot 0 / slot 1)
+// ID: branch units (slot 0 / slot 1)
 // ===========================================================================
 // b / bl / jirl are unconditional: they use the br unit's JIRL (taken) bit,
 // so the target is built by the same base+offs adder as the conditional
@@ -1138,34 +1139,35 @@ always @(posedge clk) begin
     else                               id_br_sent_1 <= id_br_sent_1 | id_br_valid_1;
 end
 
-assign id_br_src1 = slot1_br_ok ? id_fw1_data_1 : id_fw1_data_0;
-assign id_br_src2 = slot1_br_ok ? id_fw2_data_1 : id_fw2_data_0;
-assign id_br_base = slot1_br_ok ? id_br_base_1 : id_br_base_0;
-assign id_br_offs = slot1_br_ok ? id_br_offs_1 : id_br_offs_0;
-assign id_br_op   = slot1_br_ok ? id_br_op_1 : id_br_op_0;
-
-assign id_br_valid = slot1_br_ok ? id_br_valid_1 : id_br_valid_0;
-
-assign id_br_pred = slot1_br_ok ? pred_id_1 : pred_id_0;
-assign id_pred_tgt = slot1_br_ok ? pred_tgt_id_1 : pred_tgt_id_0;
-
-br u_br(
-    .src1       (id_br_src1     ),
-    .src2       (id_br_src2     ),
-    .base       (id_br_base     ),
-    .offs       (id_br_offs     ),
-    .br_op      (id_br_op       ),
-    .valid      (id_br_valid    ),
-    .pred       (id_br_pred     ),
-    .pred_tgt   (id_pred_tgt    ),
-    .taken      (br_taken       ),
-    .target     (br_target_id   ),
-    .miss       (br_miss_id     ),
-    .redir_pc   (br_redir_pc_id )
+br u_br_0(
+    .src1       (id_fw1_data_0  ),
+    .src2       (id_fw2_data_0  ),
+    .base       (id_br_base_0   ),
+    .offs       (id_br_offs_0   ),
+    .br_op      (id_br_op_0     ),
+    .valid      (id_br_valid_0  ),
+    .pred       (pred_id_0      ),
+    .pred_tgt   (pred_tgt_id_0  ),
+    .taken      (br_taken_id_0  ),
+    .target     (br_target_id_0 ),
+    .miss       (br_miss_id_0   ),
+    .redir_pc   (br_redir_pc_id_0)
 );
 
-assign br_taken_id_0 = br_taken & ~ slot1_br_ok;
-assign br_taken_id_1 = br_taken & slot1_br_ok;
+br u_br_1(
+    .src1       (id_fw1_data_1  ),
+    .src2       (id_fw2_data_1  ),
+    .base       (id_br_base_1   ),
+    .offs       (id_br_offs_1   ),
+    .br_op      (id_br_op_1     ),
+    .valid      (id_br_valid_1  ),
+    .pred       (pred_id_1      ),
+    .pred_tgt   (pred_tgt_id_1  ),
+    .taken      (br_taken_id_1  ),
+    .target     (br_target_id_1 ),
+    .miss       (br_miss_id_1   ),
+    .redir_pc   (br_redir_pc_id_1)
+);
 
 // ===========================================================================
 // ID: branch predictor update
@@ -1192,7 +1194,7 @@ assign id_bht_new_1    = br_taken_id_1
 assign bp_wr_en   = (id_br_resolve_0 & ~ flush[ID]) | (id_br_resolve_1 & ~ flush_slot_1[ID]);
 assign bp_wr_pc   = id_br_resolve_0 ? pc_0[ID]       : pc_1[ID];
 assign bp_wr_type = id_br_resolve_0 ? id_br_cond_0   : id_br_cond_1;
-assign bp_wr_tgt  = br_target_id;
+assign bp_wr_tgt  = id_br_resolve_0 ? br_target_id_0 : br_target_id_1;
 assign bp_wr_bht  = id_br_resolve_0 ? id_bht_new_0   : id_bht_new_1;
 
 bp u_bp(
