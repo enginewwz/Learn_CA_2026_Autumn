@@ -169,7 +169,6 @@ wire [12:0] if_excp_cause, if_fetch_cause;
 reg         adef_if;  // store preif adef
 wire        br_taken_id_0;
 wire        pc_redirect;
-wire [31:0] br_target_id_0;
 reg         pc_redirected;
 reg  [31:0] redirected_pc_reg;
 wire        sel_era, sel_eentry, sel_wb_seq, sel_br, sel_cur_br, sel_seq;
@@ -182,9 +181,7 @@ wire [31:0] if_tgt_0,  if_tgt_1;    // their predicted targets
 wire        if_pair;                // this fetch really returns two words
 wire [31:0] if_pred_nextpc;         // fetch address the prediction asks for
 // resolved branch (slot 0) vs the prediction: redirect + kill if they differ
-wire        br_miss_id_0;
-wire [31:0] br_redir_pc_id_0;
-wire        id_br_is_0, id_br_cond_0, id_br_resolve_0, id_br_wr_0;
+wire        id_br_is_0, id_br_cond_0, id_br_resolve_0;
 wire [ 1:0] id_bht_new_0;
 
 // ID queue
@@ -194,7 +191,7 @@ reg  [12:0] excp_id_0, excp_id_1, excp_id_2;
 reg         pred_id_0, pred_id_1, pred_id_2;
 reg  [ 1:0] bht_id_0,  bht_id_1,  bht_id_2;
 reg  [31:0] pred_tgt_id_0, pred_tgt_id_1, pred_tgt_id_2;
-wire [ 1:0] id_deq, id_occ, id_tail, id_fill_req, id_fill_cnt;
+wire [ 1:0] id_deq, id_occ, id_tail;
 wire        id_fill, id_fill_0, id_fill_1, id_room;
 wire        id_fill_norm, id_fill_seq, id_fill_seq_pair;
 wire        id_next_valid_0, id_next_valid_1, id_next_valid_2;
@@ -237,10 +234,15 @@ wire [ 6:0] id_br_op_1;
 wire [31:0] id_br_offs_1, id_br_base_1;
 wire        id_br_valid_1;
 reg         id_br_sent_1;          // the slot-1 instruction already resolved
-wire        id_br_res_0, id_br_res_1; // a branch resolved in slot 0 / slot 1
-wire        br_taken_id_1, br_miss_id_1;
-wire [31:0] br_target_id_1, br_redir_pc_id_1;
+wire        br_taken_id_1;
 wire        slot1_br_ok;
+// one shared br: the slot-0 / slot-1 inputs and the br outputs
+wire [31:0] id_br_src1, id_br_src2, id_br_base, id_br_offs;
+wire [ 6:0] id_br_op;
+wire        id_br_valid, id_br_pred;
+wire [31:0] id_pred_tgt;
+wire        br_taken;
+wire [31:0] br_target_id, br_redir_pc_id;
 // slot-1 branch update (resolved in ID, predictor written in the resolution cycle)
 wire        id_br_cond_1, id_br_resolve_1;
 wire [ 1:0] id_bht_new_1;
@@ -261,7 +263,7 @@ wire        id_csr_block_0;
 
 // MEM stage registers
 reg  [31:0] alu_result_mem_0, alu_result_mem_1;
-reg  [MOD_WU:0] md_op_mem_0, md_op_mem_1;
+reg  [MOD_WU:0] md_op_mem_0;
 reg  [31:0] div_src1_mem, div_src2_mem;
 reg         res_from_mem_0, mem_we_0, mem_en_0, mem_zext_0, cacop_0;
 reg  [ 2:0] mem_size_0;
@@ -294,7 +296,7 @@ wire [31:0] ld_byte_ext, ld_half_ext, mem_result;
 wire        mem_excp_0, mem_ipe_0;
 wire [ 8:0] mem_csr_ctl_v;
 wire [12:0] mem_excp_cause_0;
-wire        mem_tlb, mem_cacop, mem_cacop_ic, mem_abort_i;
+wire        mem_tlb, mem_cacop, mem_cacop_ic;
 wire [ 4:0] mem_cacop_code;
 wire        mem_tlb_chk, mem_map_wr, mem_crmd_tlb_cacop;
 wire [12:0] mem_tlb_cause;
@@ -339,8 +341,8 @@ reg         csr_wb_flying;
 // branch
 wire [ 6:0] id_br_op_0;
 wire [31:0] id_br_base_0, id_br_offs_0;
-wire        id_br_valid;
-reg         id_br_sent;
+wire        id_br_valid_0;
+reg         id_br_sent_0;
 
 // CSR file
 wire [31:0] csr_rdata, eentry_o, era_o;
@@ -349,7 +351,6 @@ wire        csr_we, int_o;
 wire [13:0] csr_raddr, csr_waddr;
 wire [31:0] csr_wdata_w;
 wire [ 1:0] crmd_plv_o;
-wire        crmd_ie_o;
 
 // translation
 wire        map_mode, if_xlat, mem_xlat;
@@ -374,7 +375,7 @@ wire [19:0] tlb_r_ppn0, tlb_r_ppn1;
 wire [ 1:0] tlb_r_plv0, tlb_r_plv1, tlb_r_mat0, tlb_r_mat1;
 wire [31:0] tlb_rd_lo0, tlb_rd_lo1;
 wire [ 1:0] tlb_csr_sel;
-wire        wb_tlb_commit, wb_tlb_srch, wb_tlb_rd, wb_tlb_wr, wb_tlb_inv;
+wire        wb_tlb_commit, wb_tlb_wr, wb_tlb_inv;
 wire [ 3:0] tlb_w_index;
 wire        tlb_w_e, tlb_w_g, tlb_w_d0, tlb_w_d1, tlb_w_v0, tlb_w_v1;
 wire [18:0] tlb_w_vppn;
@@ -455,20 +456,15 @@ wire [TOTAL_STAGE_WIDTH-1:0] next_valid_0, next_valid_1, next_valid_2;
 reg         br_pend;                    // the redirect asked for last cycle
 reg  [31:0] br_pend_tgt;                // ... and where to
 reg         br_pend_took;               // the branch left ID on that cycle
-reg         br_pend_0;                  // that pending came from slot 0
 reg         br_pend_1;                  // ... or from slot 1 (mutually exclusive)
 reg         br_pend_shift;              // the queue shifted >= 1: slot-1 ID lane must go
 
-// Only one of the two slots can miss in a cycle
-assign br_miss_id = br_miss_id_0 | br_miss_id_1;
-
 always @(posedge clk) begin
     if (br_miss_id) begin
-        br_pend_tgt  <= br_miss_id_1 ? br_redir_pc_id_1 : br_redir_pc_id_0;
-        br_pend_0    <= br_miss_id_0;
-        br_pend_1    <= br_miss_id_1;
-        br_pend_took  <= br_miss_id_1 ? id_issue_1 : id_issue_0;
-        br_pend_shift <= br_miss_id_1 ? id_issue_0 : 1'b1;
+        br_pend_tgt   <= br_redir_pc_id;
+        br_pend_1     <= br_miss_id & slot1_br_ok;
+        br_pend_took  <= slot1_br_ok ? id_issue_1 : id_issue_0;
+        br_pend_shift <= slot1_br_ok ? id_issue_0 : 1'b1;
     end
 end
 
@@ -784,9 +780,9 @@ end
 // mul/div unit position flags: born in ID, used in MEM
 // ===========================================================================
 
-assign cur_mul_pos_0 = mul_pos_0 & ~flush[MEM];
-assign cur_mul_pos_1 = mul_pos_1 & ~flush[MEM];
-assign cur_div_pos_0 = div_pos_0 & ~flush[MEM];
+assign cur_mul_pos_0 = mul_pos_0 & ~ flush[MEM];
+assign cur_mul_pos_1 = mul_pos_1 & ~ flush[MEM];
+assign cur_div_pos_0 = div_pos_0 & ~ flush[MEM];
 
 assign next_mul_pos_0 = (id_issue_0 & (| id_md_op_0[2:0])) | (~allow[MEM] & cur_mul_pos_0);
 assign next_mul_pos_1 = (id_issue_1 & (| id_md_op_1[2:0])) | (~allow[MEM] & cur_mul_pos_1);
@@ -1100,16 +1096,15 @@ assign id_issue_1_ok = DUAL_EN
                      & ~ id_csr_block_0;        // CSR class never pairs
 
 // ===========================================================================
-// ID: branch unit (slot 0 only)
+// ID: branch unit (one br shared by slot 0 / slot 1)
 // ===========================================================================
 // b / bl / jirl are unconditional: they use the br unit's JIRL (taken) bit,
 // so the target is built by the same base+offs adder as the conditional
 // branches.  b/bl use pc + i26<<2; jirl uses rj + i16<<2.
-assign id_br_op_0    = {inst_jirl | inst_b | inst_bl,
-                        inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
+assign id_br_op_0    = {inst_jirl | inst_b | inst_bl, inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
 assign id_br_base_0  = inst_jirl ? id_fw1_data_0 : pc_0[ID];
 assign id_br_offs_0  = (inst_b | inst_bl) ? br_offs_i26 : br_offs_i16;
-assign id_br_valid   = valid_0[ID] & ~ id_br_sent & ~ id_fw_pending_0;   // raw valid: no flush loop
+assign id_br_valid_0   = valid_0[ID] & ~ id_br_sent_0 & ~ id_fw_pending_0;   // raw valid: no flush loop
 
 // "already resolved" flag of the instruction in slot 0.  It follows the
 // instruction through the compacting shift:
@@ -1120,38 +1115,19 @@ assign id_br_valid   = valid_0[ID] & ~ id_br_sent & ~ id_fw_pending_0;   // raw 
 //   slot 0 <- slot 2     -> 0                     (slot 2 never resolves)
 //   nothing moved        -> hold, or set on this cycle's resolution
 always @(posedge clk) begin
-    if (reset | flush[ID])                id_br_sent <= 1'b0;
-    else if (id_fill & (id_tail == 2'd0)) id_br_sent <= 1'b0;
-    else if (id_deq == 2'd1)              id_br_sent <= id_br_sent_1 | id_br_res_1;
-    else if (id_deq == 2'd2)              id_br_sent <= 1'b0;
-    else                                  id_br_sent <= id_br_sent | id_br_res_0;
+    if (reset | flush[ID])                id_br_sent_0 <= 1'b0;
+    else if (id_fill & (id_tail == 2'd0)) id_br_sent_0 <= 1'b0;
+    else if (id_deq == 2'd1)              id_br_sent_0 <= id_br_sent_1 | id_br_valid_1;
+    else if (id_deq == 2'd2)              id_br_sent_0 <= 1'b0;
+    else                                  id_br_sent_0 <= id_br_sent_0 | id_br_valid_0;
 end
-
-assign id_br_res_0 = id_br_valid & id_br_is_0;
-
-br u_br(
-    .src1   (id_fw1_data_0  ),
-    .src2   (id_fw2_data_0  ),
-    .base   (id_br_base_0   ),
-    .offs   (id_br_offs_0   ),
-    .br_op  (id_br_op_0     ),
-    .valid  (id_br_valid    ),
-    .pred   (pred_id_0      ),
-    .pred_tgt (pred_tgt_id_0),
-    .taken  (br_taken_id_0  ),
-    .target (br_target_id_0 ),
-    .miss   (br_miss_id_0   ),
-    .redir_pc (br_redir_pc_id_0)
-);
 
 // slot 1 branch unit: same resolution as slot 0, one slot over.  Resolve as
 // early as the operands allow (even when the pair cannot issue yet) so the
 // wrong-path fetch is killed as soon as possible; br_pend_took/br_pend_shift
 // keep the redirect from eating a branch that is still sitting in ID.
 assign id_br_base_1  = id_br_base_is_rj_1 ? id_fw1_data_1 : pc_1[ID];
-assign id_br_valid_1 = cur_valid_1[ID] & id_is_br_1 & ~ id_br_sent_1
-                     & ~ id_fw_pending_1 & slot1_br_ok;
-assign id_br_res_1   = id_br_valid_1;
+assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok;
 
 // "already resolved" flag of the instruction in slot 1: cleared whenever its
 // lane gets new content (slot 1 <- slot 2 / bubble / fetch), otherwise set by a
@@ -1159,75 +1135,82 @@ assign id_br_res_1   = id_br_valid_1;
 always @(posedge clk) begin
     if (reset | flush[ID])             id_br_sent_1 <= 1'b0;
     else if (id_deq != 2'd0 | id_fill) id_br_sent_1 <= 1'b0;
-    else                               id_br_sent_1 <= id_br_sent_1 | id_br_res_1;
+    else                               id_br_sent_1 <= id_br_sent_1 | id_br_valid_1;
 end
 
-br u_br_1(
-    .src1   (id_fw1_data_1  ),
-    .src2   (id_fw2_data_1  ),
-    .base   (id_br_base_1   ),
-    .offs   (id_br_offs_1   ),
-    .br_op  (id_br_op_1     ),
-    .valid  (id_br_valid_1  ),
-    .pred   (pred_id_1      ),
-    .pred_tgt (pred_tgt_id_1),
-    .taken  (br_taken_id_1  ),
-    .target (br_target_id_1 ),
-    .miss   (br_miss_id_1   ),
-    .redir_pc (br_redir_pc_id_1)
+assign id_br_src1 = slot1_br_ok ? id_fw1_data_1 : id_fw1_data_0;
+assign id_br_src2 = slot1_br_ok ? id_fw2_data_1 : id_fw2_data_0;
+assign id_br_base = slot1_br_ok ? id_br_base_1 : id_br_base_0;
+assign id_br_offs = slot1_br_ok ? id_br_offs_1 : id_br_offs_0;
+assign id_br_op   = slot1_br_ok ? id_br_op_1 : id_br_op_0;
+
+assign id_br_valid = slot1_br_ok ? id_br_valid_1 : id_br_valid_0;
+
+assign id_br_pred = slot1_br_ok ? pred_id_1 : pred_id_0;
+assign id_pred_tgt = slot1_br_ok ? pred_tgt_id_1 : pred_tgt_id_0;
+
+br u_br(
+    .src1       (id_br_src1     ),
+    .src2       (id_br_src2     ),
+    .base       (id_br_base     ),
+    .offs       (id_br_offs     ),
+    .br_op      (id_br_op       ),
+    .valid      (id_br_valid    ),
+    .pred       (id_br_pred     ),
+    .pred_tgt   (id_pred_tgt    ),
+    .taken      (br_taken       ),
+    .target     (br_target_id   ),
+    .miss       (br_miss_id     ),
+    .redir_pc   (br_redir_pc_id )
 );
+
+assign br_taken_id_0 = br_taken & ~ slot1_br_ok;
+assign br_taken_id_1 = br_taken & slot1_br_ok;
 
 // ===========================================================================
 // ID: branch predictor update
 // ---------------------------------------------------------------------------
-//   The BTB/BHT is written when the branch really resolves (id_br_valid is a
-//   one cycle pulse per instruction): the entry learns the target / type, the
+//   The BTB/BHT is written when the branch really resolves: the entry learns the target / type, the
 //   counter steps by the real direction.  The prediction that was made at the
 //   branch's own fetch is carried along in the ID slot; a disagreement kills
 //   the wrong-path fetch and redirects (taken -> target, not taken -> pc + 4).
 // ===========================================================================
-assign id_br_is_0      = inst_b | inst_bl | inst_jirl
-                       | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
-assign id_br_cond_0    = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
-// br already reports the miss (direction / target vs prediction) and the
-// redirect pc, so the update below only needs the branch's own target
-assign id_br_resolve_0 = id_br_valid & id_br_is_0 & ~ wb_flush & ~ flush[ID];
-assign id_br_wr_0      = id_br_resolve_0;
+assign id_br_is_0      = | id_br_op_0;
+assign id_br_cond_0    = | id_br_op_0[5:0];
+assign id_br_resolve_0 = id_br_valid_0 & id_br_is_0;
 assign id_bht_new_0    = br_taken_id_0
                        ? ((bht_id_0 == 2'b11) ? 2'b11 : bht_id_0 + 2'b01)
                        : ((bht_id_0 == 2'b00) ? 2'b00 : bht_id_0 - 2'b01);
 
-// slot 1's branch writes the same single port, but only when slot 0 is not a
-// branch itself (id_br_valid_1 already carries slot1_br_ok)
 assign id_br_cond_1    = | id_br_op_1[5:0];
-assign id_br_resolve_1 = id_br_valid_1 & ~ wb_flush & ~ flush[ID];
+assign id_br_resolve_1 = id_br_valid_1 & id_is_br_1;
 assign id_bht_new_1    = br_taken_id_1
                        ? ((bht_id_1 == 2'b11) ? 2'b11 : bht_id_1 + 2'b01)
                        : ((bht_id_1 == 2'b00) ? 2'b00 : bht_id_1 - 2'b01);
 
 // one writer per cycle: slot 0 wins
-assign bp_wr_en   = id_br_resolve_0 | id_br_resolve_1;
+assign bp_wr_en   = (id_br_resolve_0 & ~ flush[ID]) | (id_br_resolve_1 & ~ flush_slot_1[ID]);
 assign bp_wr_pc   = id_br_resolve_0 ? pc_0[ID]       : pc_1[ID];
 assign bp_wr_type = id_br_resolve_0 ? id_br_cond_0   : id_br_cond_1;
-assign bp_wr_tgt  = id_br_resolve_0 ? br_target_id_0 : br_target_id_1;
+assign bp_wr_tgt  = br_target_id;
 assign bp_wr_bht  = id_br_resolve_0 ? id_bht_new_0   : id_bht_new_1;
 
 bp u_bp(
-    .clk       (clk                 ),
-    .reset     (reset               ),
-    .flush     (wb_crmd_tlb_cacop   ),
-    .preif_va  (nextpc              ),
-    .allow     (allow[IF]           ),
-    .pred      ({if_pred_1, if_pred_0}),
-    .bht_0     (if_bht_0            ),
-    .bht_1     (if_bht_1            ),
-    .tgt_0     (if_tgt_0            ),
-    .tgt_1     (if_tgt_1            ),
-    .wr_en     (bp_wr_en            ),
-    .wr_pc     (bp_wr_pc            ),
-    .wr_type   (bp_wr_type          ),
-    .wr_target (bp_wr_tgt           ),
-    .wr_bht    (bp_wr_bht           )
+    .clk       (clk                     ),
+    .reset     (reset                   ),
+    .flush     (wb_crmd_tlb_cacop       ),
+    .preif_va  (nextpc                  ),
+    .allow     (allow[IF]               ),
+    .pred      ({if_pred_1, if_pred_0}  ),
+    .bht_0     (if_bht_0                ),
+    .bht_1     (if_bht_1                ),
+    .tgt_0     (if_tgt_0                ),
+    .tgt_1     (if_tgt_1                ),
+    .wr_en     (bp_wr_en                ),
+    .wr_pc     (bp_wr_pc                ),
+    .wr_type   (bp_wr_type              ),
+    .wr_target (bp_wr_tgt               ),
+    .wr_bht    (bp_wr_bht               )
 );
 
 
@@ -1411,7 +1394,6 @@ always @(posedge clk) begin
         alu_result_mem_0  <= alu_result_id_0;
         alu_result_mem_1  <= alu_result_id_1;
         md_op_mem_0       <= id_md_op_0;
-        md_op_mem_1       <= id_md_op_1;
         div_src1_mem      <= id_src1_0;
         div_src2_mem      <= id_src2_0;
         res_from_mem_0    <= id_res_from_mem_0;
@@ -1831,7 +1813,7 @@ csr u_csr(
     .crmd_plv_o      (crmd_plv_o   ),
     .dmw0_o          (dmw0_o       ),
     .dmw1_o          (dmw1_o       ),
-    .crmd_ie_o       (crmd_ie_o    ),
+    .crmd_ie_o       (             ),
     .eentry_o        (eentry_o     ),
     .era_o           (era_o        ),
     .int_o           (int_o        ),
@@ -1839,8 +1821,6 @@ csr u_csr(
 );
 
 assign wb_tlb_commit = valid_0[WB] & (| tlb_op_0[WB]) & ~ csr_ctl_0[WB][CSR_EXCP];
-assign wb_tlb_srch   = wb_tlb_commit & tlb_op_0[WB][TLB_SRCH];
-assign wb_tlb_rd     = wb_tlb_commit & tlb_op_0[WB][TLB_RD];
 assign wb_tlb_wr     = wb_tlb_commit & (tlb_op_0[WB][TLB_WR] | tlb_op_0[WB][TLB_FILL]);
 assign wb_tlb_inv    = wb_tlb_commit & tlb_op_0[WB][TLB_INV];
 
