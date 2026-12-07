@@ -1105,7 +1105,7 @@ assign id_issue_1_ok = DUAL_EN
 assign id_br_op_0    = {inst_jirl | inst_b | inst_bl, inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
 assign id_br_base_0  = inst_jirl ? id_fw1_data_0 : pc_0[ID];
 assign id_br_offs_0  = (inst_b | inst_bl) ? br_offs_i26 : br_offs_i16;
-assign id_br_valid_0   = valid_0[ID] & ~ id_br_sent_0 & ~ id_fw_pending_0;   // raw valid: no flush loop
+assign id_br_valid_0   = valid_0[ID] & ~ id_br_sent_0 & ~ id_fw_pending_0 & ~ br_pend;   // raw valid: no flush loop
 
 // "already resolved" flag of the instruction in slot 0.  It follows the
 // instruction through the compacting shift:
@@ -1128,7 +1128,7 @@ end
 // wrong-path fetch is killed as soon as possible; br_pend_took/br_pend_shift
 // keep the redirect from eating a branch that is still sitting in ID.
 assign id_br_base_1  = id_br_base_is_rj_1 ? id_fw1_data_1 : pc_1[ID];
-assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok;
+assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok & ~ br_pend;
 
 // "already resolved" flag of the instruction in slot 1: cleared whenever its
 // lane gets new content (slot 1 <- slot 2 / bubble / fetch), otherwise set by a
@@ -1191,7 +1191,7 @@ assign id_bht_new_1    = br_taken_id_1
                        : ((bht_id_1 == 2'b00) ? 2'b00 : bht_id_1 - 2'b01);
 
 // one writer per cycle: slot 0 wins
-assign bp_wr_en   = (id_br_resolve_0 | id_br_resolve_1) & ~ flush[ID];
+assign bp_wr_en   = id_br_resolve_0 | id_br_resolve_1;
 assign bp_wr_pc   = id_br_resolve_0 ? pc_0[ID]       : pc_1[ID];
 assign bp_wr_type = id_br_resolve_0 ? id_br_cond_0   : id_br_cond_1;
 assign bp_wr_tgt  = id_br_resolve_0 ? br_target_id_0 : br_target_id_1;
