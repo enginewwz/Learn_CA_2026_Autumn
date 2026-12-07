@@ -472,7 +472,7 @@ end
 always @(posedge clk) begin
     // one redirect in flight at a time; a WB redirect wins and drops it
     if (reset) br_pend <= 1'b0;
-    else       br_pend <= br_miss_id & ~ br_pend & ~ wb_flush;
+    else       br_pend <= br_miss_id & ~ wb_flush;
 end
 
 assign flush   = wb_flush ? 4'b0111 :                    // IF / ID / MEM die, WB keeps going
@@ -1177,8 +1177,9 @@ br u_br_1(
 //   branch's own fetch is carried along in the ID slot; a disagreement kills
 //   the wrong-path fetch and redirects (taken -> target, not taken -> pc + 4).
 // ===========================================================================
-assign id_br_is_0      = | id_br_op_0;
-assign id_br_cond_0    = | id_br_op_0[5:0];
+assign id_br_is_0      = inst_b | inst_bl | inst_jirl
+                       | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+assign id_br_cond_0    = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
 assign id_br_resolve_0 = id_br_valid_0 & id_br_is_0;
 assign id_bht_new_0    = br_taken_id_0
                        ? ((bht_id_0 == 2'b11) ? 2'b11 : bht_id_0 + 2'b01)
