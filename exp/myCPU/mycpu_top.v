@@ -147,10 +147,10 @@ wire        mem_pending;       // from the mmu: this access should wait
 
 // unit position: the instruction born in ID carries its mul / div flag into
 // MEM, where the product / quotient appears.
-reg         mul_pos_0, mul_pos_1, div_pos_0;
-wire        cur_mul_pos_0, cur_mul_pos_1, cur_div_pos_0;
+reg         mul_pos_0, div_pos_0;
+wire        cur_mul_pos_0, cur_div_pos_0;
 wire        div_stall;               // the divider is holding MEM this cycle
-wire        next_mul_pos_0, next_mul_pos_1, next_div_pos_0;
+wire        next_mul_pos_0, next_div_pos_0;
 
 // pc per slot, indexed by stage: pc_0[IF] is the fetch address; slot 2 only exists in ID.
 reg  [31:0] pc_0 [WB:IF] /* verilator split_var */;
@@ -226,7 +226,7 @@ wire [31:0] id_imm_0, id_src1_0, id_src2_0, alu_result_id_0;
 wire [11:0] alu_result_adder_lo_id_0;     // slot 0 low half, for the dcache index
 wire        inst_cacop_0;
 
-// ID decode, slot 1 (alu / mul only) --> id_alu_mul_decoder module
+// ID decode, slot 1 (alu / branch only) --> id_alu_mul_decoder module
 wire        id_legal_1;
 // slot 1 can resolve a branch of its own
 wire        id_is_br_1, id_br_base_is_rj_1, id_gr_we_1;
@@ -253,7 +253,6 @@ wire [ 1:0] bp_wr_bht;
 // one shared branch redirect, per-slot source flags
 wire        br_miss_id;
 wire [11:0] id_alu_op_1;
-wire [MOD_WU:0] id_md_op_1;
 wire [ 4:0] id_dest_1, id_rf_raddr1_1, id_rf_raddr2_1;
 wire        id_src1_used_1, id_src2_used_1, id_src1_is_pc_1, id_src2_is_imm_1;
 wire [31:0] id_imm_1, id_src1_1, id_src2_1, alu_result_id_1;
@@ -314,7 +313,7 @@ wire        excp_badv_en, excp_tlb;
 wire [31:0] excp_entry;
 
 // div / mul
-wire [31:0] mul_result_0, mul_result_1;
+wire [31:0] mul_result_0;
 wire [31:0] div_result, div_quot, div_rem;
 wire        div_busy, div_is_signed, div_is_mod, div_start, div_reset;
 reg         div_started;
@@ -781,22 +780,18 @@ end
 // ===========================================================================
 
 assign cur_mul_pos_0 = mul_pos_0 & ~ flush[MEM];
-assign cur_mul_pos_1 = mul_pos_1 & ~ flush[MEM];
 assign cur_div_pos_0 = div_pos_0 & ~ flush[MEM];
 
 assign next_mul_pos_0 = (id_issue_0 & (| id_md_op_0[2:0])) | (~allow[MEM] & cur_mul_pos_0);
-assign next_mul_pos_1 = (id_issue_1 & (| id_md_op_1[2:0])) | (~allow[MEM] & cur_mul_pos_1);
 assign next_div_pos_0 = (id_issue_0 & (| id_md_op_0[6:3])) | (~allow[MEM] & cur_div_pos_0);
 
 always @(posedge clk) begin
     if (reset) begin
         mul_pos_0 <= 1'b0;
-        mul_pos_1 <= 1'b0;
         div_pos_0 <= 1'b0;
     end
     else begin
         mul_pos_0 <= next_mul_pos_0;
-        mul_pos_1 <= next_mul_pos_1;
         div_pos_0 <= next_div_pos_0;
     end
 end
@@ -1064,7 +1059,6 @@ id_alu_mul_decoder u_decoder_slot1(
     .br_offs     (id_br_offs_1    ),
     .gr_we       (id_gr_we_1      ),
     .alu_op      (id_alu_op_1     ),
-    .md_op       (id_md_op_1      ),
     .dest        (id_dest_1       ),
     .rf_raddr1   (id_rf_raddr1_1  ),
     .rf_raddr2   (id_rf_raddr2_1  ),
@@ -1223,7 +1217,7 @@ bp u_bp(
 // the dedicated RF port (ID waits for it via csr_wb_flying).
 assign fw_valid_mem_0 = ~ mem_en_0 & ~ csr_ctl_0[MEM][CSR_WB] & ~ mul_pos_0 & ~ div_pos_0;
 assign fw_data_mem_0  = alu_result_mem_0;
-assign fw_valid_mem_1 = ~ mul_pos_1;            // slot 1 is alu or mul, nothing else
+assign fw_valid_mem_1 = 1'b1;                  // slot 1 is alu / branch only now
 assign fw_data_mem_1  = alu_result_mem_1;
 
 // CSR-writes-RF dependency: a csrrd/csrwr/... writes the RF through the CSR
@@ -1353,15 +1347,6 @@ mul u_mul_0(
     .src2   (id_src2_0      ),
     .md_op  (id_md_op_0     ),
     .result (mul_result_0   )
-);
-
-mul u_mul_1(
-    .clk    (clk            ),
-    .allow  (id_issue_1     ),
-    .src1   (id_src1_1      ),
-    .src2   (id_src2_1      ),
-    .md_op  (id_md_op_1     ),
-    .result (mul_result_1   )
 );
 
 // ===========================================================================
@@ -1532,8 +1517,7 @@ assign result_mem_0 = ({32{cur_mul_pos_0}} & mul_result_0) |
                       ({32{~ cur_mul_pos_0 & ~ cur_div_pos_0}} &
                        (res_from_mem_0 ? mem_result : alu_result_mem_0));
 
-assign result_mem_1 = ({32{cur_mul_pos_1}} & mul_result_1) |
-                      ({32{~ cur_mul_pos_1}} & alu_result_mem_1);
+assign result_mem_1 = alu_result_mem_1;
 
 // The WB payload always mirrors MEM (allow[WB] is always 1); valid_wb_* is the
 // shadow of valid_mem_* (see next_valid_wb_*), so an instruction that has to

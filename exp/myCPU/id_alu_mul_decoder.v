@@ -1,7 +1,7 @@
 module id_alu_mul_decoder(
     input  wire [31:0] inst,
     input  wire        pred_taken,   // the branch predictor marked it taken
-    output wire        legal,        // alu / mul / branch: slot 1 may issue it
+    output wire        legal,        // alu / branch: slot 1 may issue it
 
     // branch class: slot 1 can resolve a branch of its own (the top decides
     // whether it is allowed to, see slot1_br_ok there)
@@ -11,7 +11,6 @@ module id_alu_mul_decoder(
     output wire [31:0] br_offs,
 
     output wire [11:0] alu_op,
-    output wire [ 6:0] md_op,        // only the MUL_* bits are ever set
 
     output wire [ 4:0] dest,
     output wire [ 4:0] rf_raddr1,
@@ -23,11 +22,6 @@ module id_alu_mul_decoder(
     output wire [31:0] imm,
     output wire        gr_we         // b / bcc write nothing, alu / mul / link do
 );
-
-// md_op bit positions (same as the top / mul)
-localparam MUL_W    = 0;
-localparam MULH_W   = 1;
-localparam MULH_WU  = 2;
 
 wire [ 5:0] op_31_26;
 wire [ 3:0] op_25_22;
@@ -81,13 +75,6 @@ assign inst_xori   = op_31_26_d[6'h00] & op_25_22_d[4'hf];
 assign inst_lu12i_w   = op_31_26_d[6'h05] & ~ inst[25];
 assign inst_pcaddu12i = op_31_26_d[6'h07];
 
-// ---------------------------------------------------------------- MUL group
-wire inst_mul_w, inst_mulh_w, inst_mulh_wu;
-
-assign inst_mul_w   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h18];
-assign inst_mulh_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h19];
-assign inst_mulh_wu = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h1a];
-
 // ---------------------------------------------------------------- branch class
 wire inst_jirl, inst_b, inst_bl, inst_beq, inst_bne, inst_blt, inst_bge, inst_bltu, inst_bgeu;
 
@@ -132,12 +119,12 @@ assign alu_rr = inst_add_w | inst_sub_w | inst_slt | inst_sltu | inst_nor | inst
 assign legal = ((alu_rr
              | inst_slli_w | inst_srli_w | inst_srai_w | inst_addi_w
              | inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori
-             | inst_lu12i_w | inst_pcaddu12i
-             | inst_mul_w | inst_mulh_w | inst_mulh_wu) & ~ pred_taken)
+             | inst_lu12i_w | inst_pcaddu12i) & ~ pred_taken)
              | is_br;
 
 // slot 1 can also be a branch now; a stale "predicted taken" mark only keeps
-// the alu / mul classes out (their prediction would be meaningless)
+// the alu class out (its prediction would be meaningless).  Multiplies are
+// deliberately not legal in slot 1: they are serialized through slot 0.
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_pcaddu12i | inst_bl | inst_jirl;
 assign alu_op[ 1] = inst_sub_w;
@@ -151,11 +138,6 @@ assign alu_op[ 8] = inst_slli_w | inst_sll_w;
 assign alu_op[ 9] = inst_srli_w | inst_srl_w;
 assign alu_op[10] = inst_srai_w | inst_sra_w;
 assign alu_op[11] = inst_lu12i_w;
-
-assign md_op[MUL_W]   = inst_mul_w;
-assign md_op[MULH_W]  = inst_mulh_w;
-assign md_op[MULH_WU] = inst_mulh_wu;
-assign md_op[6:3]     = 4'b0;
 
 // bl has no rd field: bits [4:0] are part of its i26 offset, and the link goes
 // to r1 implicitly (slot 0 does the same in the top)
@@ -172,7 +154,7 @@ assign rf_raddr2 = bcc ? inst[4:0] : inst[14:10];
 assign src1_used    = is_br ? (bcc | inst_jirl)
                             : legal & ~ (inst_lu12i_w | inst_pcaddu12i);
 assign src2_used    = is_br ? bcc
-                            : alu_rr | inst_mul_w | inst_mulh_w | inst_mulh_wu;
+                            : alu_rr;
 assign src1_is_pc   = inst_pcaddu12i | inst_bl | inst_jirl;
 assign src2_is_imm  = is_br ? (inst_bl | inst_jirl) : legal & ~ src2_used;
 
