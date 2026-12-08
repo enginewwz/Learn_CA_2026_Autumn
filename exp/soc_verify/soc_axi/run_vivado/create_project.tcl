@@ -34,28 +34,8 @@ foreach xci $IpXciList {
     read_ip $xci
 }
 
-# --- clocking: 18 ns CPU / 9 ns memory --------------------------------------
-# This is the 55.556 MHz / 111.111 MHz PLL pair that has been validated on
-# board.  clk_out1 (cpu_clk) = 55.556 MHz -> 18 ns, clk_out2 (timer_clk, also
-# mem_clk) = 111.111 MHz -> 9 ns.  The 100 MHz input and the 2:1 ratio are
-# unchanged; the PLL takes VCO=1000 MHz and divides by 18 / 9.
-# Set the requested frequencies on the IP after read_ip, so the checked-in
-# .xci can stay generic and this script is the single source of truth for the
-# project clocking.
-set ClkPll [get_ips -quiet clk_pll]
-if {[llength $ClkPll]} {
-    set_property -dict [list \
-        CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {55.556} \
-        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {111.111} \
-    ] $ClkPll
-    puts "clk_pll: clk_out1 (cpu_clk) = 55.556 MHz / 18 ns"
-    puts "clk_pll: clk_out2 (timer_clk = mem_clk) = 111.111 MHz / 9 ns"
-} else {
-    puts "WARNING: clk_pll IP not found; 18 ns / 9 ns clocking was not applied"
-}
-
 # --- the cache RAM IPs -------------------------------------------------------
-# icache.v / dcache.v both use the SAME two single-port RAM shapes, 4 ways each
+# icache.v (8 ways) / dcache.v (4 ways) use the SAME two single-port RAM shapes
 # (64 sets / 64B line):
 #   cache_ram :  64 x 512, single port,     WRITE_FIRST (64B line)
 #   tagvd64   :  64 x  22, single port,     NO_CHANGE   (tag + valid + dirty)
