@@ -246,7 +246,7 @@ wire        slot1_br_ok;
 wire        id_br_cond_1, id_br_resolve_1;
 wire [ 1:0] id_bht_new_1;
 // predictor write port: one writer, slot 0 wins
-wire        bp_wr_en, bp_wr_type;
+wire        bp_wr_en, bp_wr_type, bp_wr_is_br;
 wire [31:0] bp_wr_pc, bp_wr_tgt;
 wire [ 1:0] bp_wr_bht;
 // one shared branch redirect, per-slot source flags
@@ -1192,16 +1192,24 @@ assign id_bht_new_1    = br_taken_id_1
                        : ((bht_id_1 == 2'b00) ? 2'b00 : bht_id_1 - 2'b01);
 
 // one writer per cycle: slot 0 wins
-assign bp_wr_en   = id_br_resolve_0 | id_br_resolve_1;
-assign bp_wr_pc   = id_br_resolve_0 ? pc_0[ID]       : pc_1[ID];
-assign bp_wr_type = id_br_resolve_0 ? id_br_cond_0   : id_br_cond_1;
-assign bp_wr_tgt  = id_br_resolve_0 ? br_target_id_0 : br_target_id_1;
-assign bp_wr_bht  = id_br_resolve_0 ? id_bht_new_0   : id_bht_new_1;
+// A resolved branch writes its entry (valid=1, target/type/BHT).  A
+// prediction miss on a *non-branch* writes the same index with is_br=0, which
+// only clears that entry's valid bit.  This replaces the global flush: a stale
+// BTB line is repaired when the instruction behind that VA is fetched and the
+// prediction turns out to be wrong, regardless of page-table changes.
+wire bp_wr_s0 = id_br_resolve_0 | (br_miss_id_0 & ~ id_br_is_0);
+wire bp_wr_s1 = id_br_resolve_1 | (br_miss_id_1 & ~ id_is_br_1);
+assign bp_wr_en    = bp_wr_s0 | bp_wr_s1;
+assign bp_wr_pc    = bp_wr_s0 ? pc_0[ID] : pc_1[ID];
+assign bp_wr_is_br = bp_wr_s0 ? id_br_resolve_0 : id_br_resolve_1;
+assign bp_wr_type  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_cond_0 : 1'b0)
+                              : (id_br_resolve_1 ? id_br_cond_1 : 1'b0);
+assign bp_wr_tgt   = bp_wr_s0 ? br_target_id_0 : br_target_id_1;
+assign bp_wr_bht   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
 
 bp u_bp(
     .clk       (clk                     ),
     .reset     (reset                   ),
-    .flush     (wb_crmd_tlb_cacop       ),
     .preif_va  (nextpc                  ),
     .allow     (allow[IF]               ),
     .pred      ({if_pred_1, if_pred_0}  ),
@@ -1213,7 +1221,8 @@ bp u_bp(
     .wr_pc     (bp_wr_pc                ),
     .wr_type   (bp_wr_type              ),
     .wr_target (bp_wr_tgt               ),
-    .wr_bht    (bp_wr_bht               )
+    .wr_bht    (bp_wr_bht               ),
+    .wr_is_br  (bp_wr_is_br             )
 );
 
 
