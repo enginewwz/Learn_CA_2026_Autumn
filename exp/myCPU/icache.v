@@ -1,4 +1,4 @@
-// 4/8/16-way, 64 set, 64B line instruction cache (16/32/64 KB).
+// 8-way, 64 set, 64B line instruction cache (32 KB), hardcoded.
 //
 // VIPT: the index is va[11:6], which is inside the 4 KB page, so the index can
 // be sent one cycle before the TLB has produced the physical tag.  The tag
@@ -6,9 +6,7 @@
 //
 // Each way is one single port 64 x 512 line RAM plus one single port 64 x 22
 // tag RAM; the line is written as a whole on a refill.
-module icache #(
-    parameter WAYS = 4
-)(
+module icache(
     input  wire         clk,
     input  wire         reset,
 
@@ -36,8 +34,9 @@ module icache #(
 localparam LINE_W = 512;        // 64 B line
 localparam IDX_W  = 6;          // 64 sets
 localparam WORD_W = 4;          // 16 words per line
-localparam WAY_W  = $clog2(WAYS);
-localparam AGE_W  = $clog2(WAYS);
+localparam WAYS   = 8;          // hardcoded 8-way
+localparam WAY_W  = 3;
+localparam AGE_W  = 3;
 
 wire [IDX_W-1:0]  index;
 wire [IDX_W-1:0]  last_index;
@@ -134,12 +133,9 @@ always @(posedge clk) begin
     else if (read_use & ~ read_hit)  refill_way_r <= fill_way;
 end
 
-cache_lru #(
+cache_lru8 #(
     .SETS  (1 << IDX_W),
-    .IDX_W (IDX_W     ),
-    .WAYS  (WAYS      ),
-    .WAY_W (WAY_W     ),
-    .AGE_W (AGE_W     )
+    .IDX_W (IDX_W     )
 ) u_lru(
     .clk      (clk                       ),
     .hit_upd  (read_use & read_hit       ),

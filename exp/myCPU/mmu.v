@@ -101,14 +101,6 @@ localparam cache_refill     = 5;
 localparam direct_acc       = 6;
 localparam stagecnt         = 7;
 
-// Cache associativity: this branch is the dedicated 8-way icache / 4-way
-// dcache version (ic8/dc4).  Measured on chiplab (BUS_DELAY=y, seed 5570815):
-// 4/4 -> dhrystone 190205, coremark 3.68807; ic8/dc4 -> 190205 / 3.74227.
-// (ic4/dc8 reaches 191740 / 3.68807, 8/8 191740 / 3.74227; 16/16 adds nothing.
-// The knobs are kept so the other combinations can be rebuilt.)
-localparam ICACHE_WAYS     = 8;
-localparam DCACHE_WAYS     = 4;
-
 localparam IDLE             = 7'b1 << idle;
 localparam TLB_ACC          = 7'b1 << tlb_acc;          // also reads the cache result
 localparam CACHE_LOOKUP     = 7'b1 << cache_lookup;
@@ -598,7 +590,8 @@ assign dc_write_req = mem_state[tlb_acc] & ~ mem_abort & ~ mem_cacop & ~ mem_dir
                     & (| mem_wstrb);                            // store hit
 
 // caches
-icache #(.WAYS(ICACHE_WAYS)) u_icache(
+// icache: hardcoded 8-way (32KB); dcache: hardcoded 4-way (16KB)
+icache u_icache(
     .clk            (clk                ),
     .reset          (reset              ),
     .va             (ic_va              ),
@@ -615,7 +608,7 @@ icache #(.WAYS(ICACHE_WAYS)) u_icache(
     .refill_data    (ic_refill_data     )
 );
 
-dcache #(.WAYS(DCACHE_WAYS)) u_dcache(
+dcache u_dcache(
     .clk                (clk                ),
     .reset              (reset              ),
     .va                 (dc_va              ),
