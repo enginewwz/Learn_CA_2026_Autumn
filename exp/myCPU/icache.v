@@ -1,13 +1,14 @@
-// 4-way / 64 set / 64B line instruction cache (16 KB).
+// 4/8/16-way, 64 set, 64B line instruction cache (16/32/64 KB).
 //
 // VIPT: the index is va[11:6], which is inside the 4 KB page, so the index can
 // be sent one cycle before the TLB has produced the physical tag.  The tag
 // compare uses the 4 KB page number (pa[31:12]).
 //
 // Each way is one single port 64 x 512 line RAM plus one single port 64 x 22
-// tag RAM; the line is written as a whole on a refill, which is exactly the
-// icache shape the dcache uses too (no 32bit banks).
-module icache(
+// tag RAM; the line is written as a whole on a refill.
+module icache #(
+    parameter WAYS = 4
+)(
     input  wire         clk,
     input  wire         reset,
 
@@ -35,13 +36,14 @@ module icache(
 localparam LINE_W = 512;        // 64 B line
 localparam IDX_W  = 6;          // 64 sets
 localparam WORD_W = 4;          // 16 words per line
-localparam WAYS   = 4;          // 4 ways
-localparam WAY_W  = 2;
+localparam WAY_W  = $clog2(WAYS);
+localparam AGE_W  = $clog2(WAYS);
 
 wire [IDX_W-1:0]  index;
 wire [IDX_W-1:0]  last_index;
 wire [WAYS-1:0]   hit_way;
-wire [WAY_W-1:0]  hit_idx;
+wire [WAYS-1:0]   hit_sel;
+reg  [WAY_W-1:0]  hit_idx;
 wire              en;
 wire [WAYS-1:0]   tag_we_way;
 wire [WAYS-1:0]   cacop_we_way;
@@ -59,17 +61,19 @@ wire [   21:0]    wtagvd_data;
 
 wire [WAY_W-1:0]  cacop_way;
 wire [WAY_W-1:0]  lru_way;
-wire [WAY_W-1:0]  fill_way;         // victim for the miss being answered
+reg  [WAY_W-1:0]  fill_way;         // victim for the miss being answered
 reg  [WAY_W-1:0]  refill_way_r;     // ... held until the refill write
 
 reg  [   11:0]    last_va;
 
-// word select inside the line: the fetched instruction, and the second one of a
-// pair (wraps to 0 at the line end; the caller gates that case out)
+// word select inside the line
 wire [WORD_W-1:0] rword_offset_0;
 wire [WORD_W-1:0] rword_offset_1;
 wire [31:0]       rdata_way_word_0 [0:WAYS-1];
 wire [31:0]       rdata_way_word_1 [0:WAYS-1];
+
+reg  [31:0]       read_data_0_r, read_data_1_r;
+integer           rw, hw, fw;
 
 genvar g;
 
@@ -83,55 +87,60 @@ assign rword_offset_1 = last_va[5:2] + 1'b1;    // will wrap around
 
 assign read_hit  = | hit_way;
 
-// hit_way is one-hot by construction: a line lives in exactly one way, and a
-// refill only runs on a miss (so it cannot write a tag another way already
-// holds), while a cacop only invalidates.  hit_sel makes that explicit for the
-// mask-and-or read mux: it keeps the lowest matched way, so the result is
-// identical to the old priority-mux even if a duplicate tag ever appeared.
-wire [WAYS-1:0] hit_sel = hit_way & (~ hit_way + 4'd1);
-assign read_data_0 = ({32{hit_sel[0]}} & rdata_way_word_0[0])
-                   | ({32{hit_sel[1]}} & rdata_way_word_0[1])
-                   | ({32{hit_sel[2]}} & rdata_way_word_0[2])
-                   | ({32{hit_sel[3]}} & rdata_way_word_0[3]);
-assign read_data_1 = ({32{hit_sel[0]}} & rdata_way_word_1[0])
-                   | ({32{hit_sel[1]}} & rdata_way_word_1[1])
-                   | ({32{hit_sel[2]}} & rdata_way_word_1[2])
-                   | ({32{hit_sel[3]}} & rdata_way_word_1[3]);
+// hit_way is one-hot by construction (a tag lives in one way); hit_sel makes
+// it explicit for the mask-and-or read mux and keeps the lowest matched way.
+assign hit_sel = hit_way & (~ hit_way + 1'b1);
+
+always @(*) begin
+    read_data_0_r = 32'b0;
+    read_data_1_r = 32'b0;
+    for (rw = 0; rw < WAYS; rw = rw + 1) begin
+        read_data_0_r = read_data_0_r | ({32{hit_sel[rw]}} & rdata_way_word_0[rw]);
+        read_data_1_r = read_data_1_r | ({32{hit_sel[rw]}} & rdata_way_word_1[rw]);
+    end
+end
+assign read_data_0 = read_data_0_r;
+assign read_data_1 = read_data_1_r;
 
 // direct index addressing (LoongArch CACOP store-tag / index invalidate):
-//   way   = VA[Way-1:0]                    = VA[1:0]
-//   index = VA[Index+Offset-1:Offset]      = VA[11:6]
-// hit invalidate instead picks the way whose tag matches
-assign cacop_way = va[1:0];
+//   way   = VA[Way-1:0]
+//   index = VA[Index+Offset-1:Offset] = VA[11:6]
+assign cacop_way = va[WAY_W-1:0];
 
 assign cacop_tagvd_data  = 22'b0;            // invalidate: clear tag/v/d
 assign refill_tagvd_data = {pt, 2'b10};      // {tag, v=1, d=0}
 
 assign wtagvd_data = refill_we ? refill_tagvd_data : cacop_tagvd_data;
 
-// The victim is the lowest invalid way, else the LRU way.  `fill_way` is
-// evaluated in the response cycle (the tags of the looked-up set are on the
-// RAM outputs there) and held in refill_way_r until the refill write, so a
-// later tag read cannot change which way the refill targets.
-assign fill_way = ~ rtagvd_v[0] ? 2'd0 :
-                  ~ rtagvd_v[1] ? 2'd1 :
-                  ~ rtagvd_v[2] ? 2'd2 :
-                  ~ rtagvd_v[3] ? 2'd3 : lru_way;
+always @(*) begin
+    hit_idx = {WAY_W{1'b0}};
+    for (hw = 0; hw < WAYS; hw = hw + 1)
+        if (hit_way[hw]) hit_idx = hw[WAY_W-1:0];
+end
 
-assign hit_idx = hit_way[0] ? 2'd0 :
-                 hit_way[1] ? 2'd1 :
-                 hit_way[2] ? 2'd2 : 2'd3;
+// victim: lowest invalid way, else the LRU way
+always @(*) begin
+    fill_way = lru_way;
+    for (fw = WAYS-1; fw >= 0; fw = fw - 1)
+        if (! rtagvd_v[fw]) fill_way = fw[WAY_W-1:0];
+end
 
 always @(posedge clk) begin
     if (read_req) last_va <= va;
 end
 
 always @(posedge clk) begin
-    if (reset)                       refill_way_r <= 2'b0;
+    if (reset)                       refill_way_r <= {WAY_W{1'b0}};
     else if (read_use & ~ read_hit)  refill_way_r <= fill_way;
 end
 
-cache_lru4 #(.SETS(1 << IDX_W), .IDX_W(IDX_W)) u_lru(
+cache_lru #(
+    .SETS  (1 << IDX_W),
+    .IDX_W (IDX_W     ),
+    .WAYS  (WAYS      ),
+    .WAY_W (WAY_W     ),
+    .AGE_W (AGE_W     )
+) u_lru(
     .clk      (clk                       ),
     .hit_upd  (read_use & read_hit       ),
     .hit_way  (hit_idx                   ),
@@ -155,80 +164,25 @@ generate
         assign refill_we_way[g] = refill_we & (refill_way_r == g);
 
         assign tag_we_way[g] = cacop_we_way[g] | refill_we_way[g];
+
+        tagvd64 u_tagvd(
+            .clka  (clk                 ),
+            .ena   (en                  ),
+            .wea   (tag_we_way[g]       ),
+            .addra (index               ),
+            .dina  (wtagvd_data         ),
+            .douta (rtagvd_way[g]       )
+        );
+
+        cache_ram u_line(
+            .clka  (clk                 ),
+            .ena   (en                  ),
+            .wea   (refill_we_way[g]    ),
+            .addra (index               ),
+            .dina  (refill_data         ),
+            .douta (rdata_way_line[g]   )
+        );
     end
 endgenerate
-
-// tagvd64 / cache_ram are single port: one address, read or write, latency 1.
-tagvd64 u_tagvd_way0(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (tag_we_way[0]       ),
-    .addra (index               ),
-    .dina  (wtagvd_data         ),
-    .douta (rtagvd_way[0]       )
-);
-
-cache_ram u_line_way0(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (refill_we_way[0]    ),
-    .addra (index               ),
-    .dina  (refill_data         ),
-    .douta (rdata_way_line[0]   )
-);
-
-tagvd64 u_tagvd_way1(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (tag_we_way[1]       ),
-    .addra (index               ),
-    .dina  (wtagvd_data         ),
-    .douta (rtagvd_way[1]       )
-);
-
-cache_ram u_line_way1(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (refill_we_way[1]    ),
-    .addra (index               ),
-    .dina  (refill_data         ),
-    .douta (rdata_way_line[1]   )
-);
-
-tagvd64 u_tagvd_way2(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (tag_we_way[2]       ),
-    .addra (index               ),
-    .dina  (wtagvd_data         ),
-    .douta (rtagvd_way[2]       )
-);
-
-cache_ram u_line_way2(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (refill_we_way[2]    ),
-    .addra (index               ),
-    .dina  (refill_data         ),
-    .douta (rdata_way_line[2]   )
-);
-
-tagvd64 u_tagvd_way3(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (tag_we_way[3]       ),
-    .addra (index               ),
-    .dina  (wtagvd_data         ),
-    .douta (rtagvd_way[3]       )
-);
-
-cache_ram u_line_way3(
-    .clka  (clk                 ),
-    .ena   (en                  ),
-    .wea   (refill_we_way[3]    ),
-    .addra (index               ),
-    .dina  (refill_data         ),
-    .douta (rdata_way_line[3]   )
-);
 
 endmodule
