@@ -1,8 +1,20 @@
+// 4-way / 64 set / 64B line data cache (16 KB), single port.
+//
+// Same storage shape as the icache: one single port 64 x 512 line RAM and one
+// single port 64 x 22 tag RAM per way.  Every lookup reads the whole 64B line
+// of all four ways; a store hit writes the whole line back with its 32bit word
+// replaced (the mmu has already byte-merged the store data into write_data).
+//
+// Single port consequence: a store hit writes its line in the same cycle the
+// *next* access's lookup would read the array.  read_write_conflict tells the
+// mmu to drop that lookup and hold the access one cycle; the store still
+// completes (the access itself is not stalled, only the next lookup is
+// re-issued).
 module dcache(
     input  wire         clk,
     input  wire         reset,
 
-    input  wire [11:0]  va,             // {index, offset}
+    input  wire [11:0]  va,             // {index[11:6], word[5:2], byte[1:0]}
     input  wire [19:0]  pt,             // physical tag, valid in the response cycle
 
     // read
@@ -13,16 +25,17 @@ module dcache(
 
     // miss / cacop view: the one line this access would evict / invalidate.
     // lookup_d is valid on the response cycle, lookup_pa / lookup_line while
-    // `lookup` has read the line out; the way itself is chosen inside the cache
-    input  wire         lookup,         // 1: also read the other banks -> full line
+    // `lookup` has read the line out; the way is the one held in lookup_sel_reg
+    input  wire         lookup,         // 1: capture the line for a write-back
     output wire         lookup_d,       // d bit of that line
-    output wire [31:0]  lookup_pa,      // {tag, index, 4'b0}
-    output wire [127:0] lookup_line,    // {w12, w8, w4, w0}
+    output wire [31:0]  lookup_pa,      // {tag, index, 6'b0}
+    output wire [511:0] lookup_line,    // the 64B line
 
     // write
     input  wire         write_req,
     input  wire [11:0]  write_va,
     input  wire [31:0]  write_data,     // byte-merged by the mmu
+    output wire         read_write_conflict,
 
     // cacop
     input  wire         cacop_en,
@@ -31,310 +44,251 @@ module dcache(
     // refill
     input  wire         refill_we,
     input  wire         refill_dirty,   // d bit stored with the line
-    input  wire [127:0] refill_data
+    input  wire [511:0] refill_data
 );
 
-wire [ 7:0] index;
-wire [ 7:0] write_index;
-wire [ 1:0] write_bank;
-wire hit_way [1:0];
-wire tag_we_way [1:0];
+// geometry
+localparam LINE_W = 512;        // 64 B line
+localparam IDX_W  = 6;          // 64 sets
+localparam WAYS   = 4;          // 4 ways
+localparam WAY_W  = 2;
 
-wire [127:0] rdata_way_line [1:0];
-wire [31:0]  rdata_way_word [1:0];
-wire [21:0]  rtagvd_way [1:0];
-wire [19:0]  rtagvd_tag [1:0];
-wire         rtagvd_v [1:0];
-wire         rtagvd_d [1:0];
+wire [IDX_W-1:0]  index;
+wire [IDX_W-1:0]  write_index;
+wire [IDX_W-1:0]  last_index;
+wire [   3:0]     write_word;        // word offset inside the 64B line
 
-wire cacop_we_way [1:0];
-wire cacop_way [1:0];
-wire [21:0] cacop_tagvd_data;
+wire [WAYS-1:0]   hit_way;
+wire [WAY_W-1:0]  hit_idx;
+wire [WAYS-1:0]   tag_we_way;
+wire [WAYS-1:0]   cacop_we_way;
+wire [WAYS-1:0]   refill_we_way;
+wire [WAYS-1:0]   wr_way;
+wire [WAYS-1:0]   wr_tag_way;
 
-wire refill_we_way [1:0];
-wire [21:0] refill_tagvd_data;
-wire [21:0] write_tagvd_data;
+wire [LINE_W-1:0] rdata_way_line [0:WAYS-1];
+wire [   31:0]    rdata_way_word [0:WAYS-1];
+wire [   21:0]    rtagvd_way     [0:WAYS-1];
+wire [   19:0]    rtagvd_tag     [0:WAYS-1];
+wire [WAYS-1:0]   rtagvd_v;
+wire [WAYS-1:0]   rtagvd_d;
 
-wire [21:0] wtagvd_data;
+wire              need_d_we;
+wire [   21:0]    cacop_tagvd_data;
+wire [   21:0]    refill_tagvd_data;
+wire [   21:0]    write_tagvd_data;
+wire [   21:0]    wtagvd_data;
 
-wire [ 7:0] last_index;
-reg [255:0] lru_table;
-// FPGA: no reset on the table; the power-up value is the configuration bit
-// instead.  It must still be defined for 4-state simulation.
-initial lru_table = 256'b0;
+wire [WAY_W-1:0]  cacop_way;
+wire [WAY_W-1:0]  lookup_sel_wire;
+wire [WAY_W-1:0]  fill_way;
+wire [WAY_W-1:0]  lru_way;
 
-reg  [11:0] last_va;
-reg  [19:0] lookup_tag;  // tag of the line the lookup read out
-reg         lru_r;
+reg  [WAY_W-1:0]  lookup_sel_reg;
+reg  [   19:0]    lookup_tag;
+reg  [   11:0]    last_va;
 
-// read / write of the same entry in the same cycle case
-wire        rw_same_index, rw_same_bank, bypass_rw_same_index;
-wire        bypass_way [1:0], bypass_word [1:0];
-reg         bypass_way_reg [1:0], bypass_word_reg [1:0];
-reg  [31:0] bypass_data_reg;
+// read / write of the same array in the same cycle: the store wins, the lookup
+// is dropped and the mmu re-issues it one cycle later
+wire              read_go;
 
-// read port enables, write port enables
-wire        need_d_we, tag_read;
-wire [ 3:0] rd_bank, rd_en;
-wire        wr_way [1:0], wr_tag_way [1:0];
-wire [ 3:0] wr_bank_way [1:0];
-wire [ 3:0] bank_we [1:0];
-wire [127:0] bank_din;
+// the store's line with its word replaced; the mmu has merged the bytes already
+reg  [LINE_W-1:0] store_line;
 
-wire [ 1:0] rword_offset;
+genvar g;
 
-wire        lookup_sel_wire;
-reg         lookup_sel_reg;
+assign index       = va[11:6];
+assign write_index = write_va[11:6];
+assign write_word  = write_va[5:2];
+assign last_index  = last_va[11:6];
 
-assign index       = va[11:4];
-assign write_index = write_va[11:4];
-assign write_bank  = write_va[3:2];
-assign last_index  = last_va[11:4];
+// word select: only the addressed word is used, but the whole line is on the
+// RAM output anyway
+assign rdata_way_word[0] = rdata_way_line[0][last_va[5:2] * 32 +: 32];
+assign rdata_way_word[1] = rdata_way_line[1][last_va[5:2] * 32 +: 32];
+assign rdata_way_word[2] = rdata_way_line[2][last_va[5:2] * 32 +: 32];
+assign rdata_way_word[3] = rdata_way_line[3][last_va[5:2] * 32 +: 32];
 
-assign rw_same_index = (index == write_index);
-assign rw_same_bank  = (va[3:2] == write_bank);
-assign need_d_we  = ~ rtagvd_d[hit_way[1]];
+assign read_hit  = | hit_way;
 
-// A store hit and the next access's lookup are in the same cycle (the lookup
-// is issued one cycle early) and may hit the same entry.  Compare the read /
-// write address once, in the write cycle.  A store only sets d, so tag / valid
-// keep going straight to the hit compare and only the d bit is patched.
-assign bypass_rw_same_index  = read_req & write_req & rw_same_index;
-assign bypass_way[0]  = bypass_rw_same_index & wr_tag_way[0];
-assign bypass_way[1]  = bypass_rw_same_index & wr_tag_way[1];
-assign bypass_word[0] = bypass_rw_same_index & rw_same_bank & wr_way[0];
-assign bypass_word[1] = bypass_rw_same_index & rw_same_bank & wr_way[1];
+// hit_way is one-hot by construction (see icache.v): a tag lives in exactly
+// one way, a refill only runs on a miss, and a cacop only invalidates.
+// hit_sel makes it explicit for the mask-and-or read mux and keeps the lowest
+// matched way, so it behaves exactly like the old priority mux even if a
+// duplicate tag ever appeared.
+wire [WAYS-1:0] hit_sel = hit_way & (~ hit_way + 4'd1);
+assign read_data = ({32{hit_sel[0]}} & rdata_way_word[0])
+                 | ({32{hit_sel[1]}} & rdata_way_word[1])
+                 | ({32{hit_sel[2]}} & rdata_way_word[2])
+                 | ({32{hit_sel[3]}} & rdata_way_word[3]);
 
-// bank select.  A line lives in exactly one way: a lookup hits at most one way
-// and a refill only writes the LRU way of a miss.  A store is written on the
-// response cycle of its own lookup, so the way is simply the hit way held by
-// the tag compare (hit_way[1]); read_data may key off hit_way[0].
-assign rd_bank        = 4'b0001 << va[3:2];
-assign wr_way[0]      = write_req & ~ hit_way[1];
-assign wr_way[1]      = write_req &   hit_way[1];
-assign wr_tag_way[0]  = wr_way[0] & need_d_we;  // d already set -> no tag write
-assign wr_tag_way[1]  = wr_way[1] & need_d_we;
-assign wr_bank_way[0] = {4{wr_way[0]}} & (4'b0001 << write_bank);
-assign wr_bank_way[1] = {4{wr_way[1]}} & (4'b0001 << write_bank);
+// a single port array cannot be read and written in the same cycle.  A store
+// hit always writes the line this cycle, and the lookup of the access behind
+// it is issued this very cycle (the lookup runs one cycle early), so it has to
+// wait one cycle.  Refill / cacop writes never overlap a lookup: the MEM stage
+// is held while they happen and no lookup is issued.
+assign read_write_conflict = read_req & write_req;
+assign read_go             = read_req & ~ read_write_conflict;
 
-// port B (read): the lookup of the next access, or the full line a miss /
-// cacop needs for its write-back
-assign rd_en  = lookup ? 4'b1111 : (read_req ? rd_bank : 4'b0000);
-assign tag_read = read_req | lookup;
+assign need_d_we = ~ rtagvd_d[hit_idx];
 
-// port A (write): the store hit, a refill (whole line) or a cacop invalidate
-assign bank_we[0] = refill_we_way[0] ? 4'b1111 : wr_bank_way[0];
-assign bank_we[1] = refill_we_way[1] ? 4'b1111 : wr_bank_way[1];
-
-assign bank_din = write_req ? {4{write_data}} : refill_data;
-
-// word select: only the read bank is fresh, pick it with last_va[3:2]
-assign rword_offset = last_va[3:2];
-assign rdata_way_word[0] = bypass_word_reg[0] ? bypass_data_reg
-                                              : rdata_way_line[0][rword_offset * 32 +: 32];
-assign rdata_way_word[1] = bypass_word_reg[1] ? bypass_data_reg
-                                              : rdata_way_line[1][rword_offset * 32 +: 32];
-
-assign {rtagvd_tag[0], rtagvd_v[0], rtagvd_d[0]} = rtagvd_way[0] | {21'b0, bypass_way_reg[0]};
-assign {rtagvd_tag[1], rtagvd_v[1], rtagvd_d[1]} = rtagvd_way[1] | {21'b0, bypass_way_reg[1]};
-
-assign hit_way[0] = (rtagvd_tag[0] == pt) & rtagvd_v[0];
-assign hit_way[1] = (rtagvd_tag[1] == pt) & rtagvd_v[1];
-
-assign read_hit  = hit_way[0] | hit_way[1];
-assign read_data = hit_way[0] ? rdata_way_word[0] : rdata_way_word [1];
-
-// direct index addressing: way = VA[Way-1:0], i.e. VA[0] for the two ways;
-// hit invalidate instead picks the way whose tag matches
-assign cacop_way[0] = ~ va[0];
-assign cacop_way[1] =   va[0];
-
-assign cacop_we_way [0] = cacop_en & (cacop_hit_mode ? hit_way[0] : cacop_way[0]);
-assign cacop_we_way [1] = cacop_en & (cacop_hit_mode ? hit_way[1] : cacop_way[1]);
+assign cacop_way = va[1:0];
 
 assign cacop_tagvd_data  = 22'b0;                           // invalidate: clear tag/v/d
 assign refill_tagvd_data = {pt, 1'b1, refill_dirty};         // {tag, v=1, d}
-assign write_tagvd_data  = {rtagvd_tag[hit_way[1]], 2'b11}; // {tag, v=1, d=1}
+assign write_tagvd_data  = {rtagvd_tag[hit_idx], 2'b11};     // {tag, v=1, d=1}
 
 assign wtagvd_data = refill_we ? refill_tagvd_data
                    : write_req ? write_tagvd_data
                    :             cacop_tagvd_data;
 
-// lru_table[i] is a 256:1 mux; the refill way uses the copy registered with the
-// lookup (below), so the way/RAM enable does not wait for that mux
-assign refill_we_way[0] = refill_we & ~ lru_r;
-assign refill_we_way[1] = refill_we &   lru_r;
+assign hit_idx = hit_way[0] ? 2'd0 :
+                 hit_way[1] ? 2'd1 :
+                 hit_way[2] ? 2'd2 : 2'd3;
 
-assign tag_we_way[0] = cacop_we_way[0] | refill_we_way[0] | wr_tag_way[0];
-assign tag_we_way[1] = cacop_we_way[1] | refill_we_way[1] | wr_tag_way[1];
+// victim for a miss: lowest invalid way, else the LRU way.  For a cacop the way
+// is the one the instruction addresses (VA[1:0]) or the hit way.
+assign fill_way = ~ rtagvd_v[0] ? 2'd0 :
+                  ~ rtagvd_v[1] ? 2'd1 :
+                  ~ rtagvd_v[2] ? 2'd2 :
+                  ~ rtagvd_v[3] ? 2'd3 : lru_way;
 
-// the lookup address / offset of the access whose response is consumed this cycle
+assign lookup_sel_wire = cacop_en ? (cacop_hit_mode ? hit_idx : va[1:0])
+                                  : fill_way;
+
+assign lookup_d = rtagvd_d[lookup_sel_wire];
+
+// the way chosen when the line was read out is kept for the whole write-back /
+// refill sequence (the tag may already have been invalidated by a cacop)
 always @(posedge clk) begin
-    if (read_req) last_va <= va;
-end
-
-always @(posedge clk) begin
-    lru_r <= lru_table[last_index];
-end
-
-// LRU: only the access that consumes its lookup result may touch it
-always @(posedge clk) begin
-    if (read_use & read_hit)            lru_table[last_index] <= hit_way[0];
-    else if (refill_we)                 lru_table[last_index] <= ~ lru_table[last_index];
-end
-
-// the entries the same-cycle lookup read before the write got there
-always @(posedge clk) begin
-    bypass_way_reg[0]  <= bypass_way[0];
-    bypass_way_reg[1]  <= bypass_way[1];
-    bypass_word_reg[0] <= bypass_word[0];
-    bypass_word_reg[1] <= bypass_word[1];
-    bypass_data_reg    <= write_data;
-end
-
-// way select: hit -> hit way, miss -> LRU way, and for a cacop the way it
-// addresses (VA[Way-1:0] = VA[0] for store tag / index invalidate, the hit way
-// for hit invalidate).  Held after the response cycle so the write-back
-// sequence keeps using the way that was chosen when the line was read out.
-assign lookup_sel_wire = cacop_en ? (cacop_hit_mode ? hit_way[1] : va[0])
-                    : lru_table[last_index];    // read / write hit case should not need to look up
-
-always @(posedge clk) begin
-    if (reset)         lookup_sel_reg <= 1'b0;
+    if (reset)        lookup_sel_reg <= 2'b0;
     else if (read_use) lookup_sel_reg <= lookup_sel_wire;
 end
 
-// view for the mmu: only the lookup line.  lookup_d is read while the result is
-// consumed (read_use, i.e. the cacop act / a miss), lookup_pa and lookup_line
-// only one cycle later in cache_lookup, where lookup_sel_reg still holds the way.
-// va is the line of interest in both, so it gives the index.
-assign lookup_d    = lookup_sel_wire ? rtagvd_d[1] : rtagvd_d[0];
-// The write-back address needs the line's tag, but a dcache cacop invalidates
-// that very entry in the cycle it is read out (the invalidate is in the same
-// TLB_ACC cycle as the full-line read), and a pseudo dual port RAM has no
-// read/write bypass: a same-address read while writing is undefined.  Latch
-// the tag with the read, i.e. before the invalidate lands.
+// write-back address tag: latch it with the line read, before a cacop's
+// invalidate lands in the tag RAM (single port NO_CHANGE keeps the old output,
+// but the tag must not come from the new, zeroed contents)
 always @(posedge clk) begin
-    if (lookup) lookup_tag <= lookup_sel_wire ? rtagvd_tag[1] : rtagvd_tag[0];
+    if (lookup) lookup_tag <= rtagvd_tag[lookup_sel_wire];
 end
 
-assign lookup_pa   = {lookup_tag, last_index, 4'b0};
-assign lookup_line = lookup_sel_reg ? rdata_way_line[1] : rdata_way_line[0];
+assign lookup_pa   = {lookup_tag, last_index, 6'b0};
+assign lookup_line = rdata_way_line[lookup_sel_reg];
 
-// RAM instances: pseudo dual port, clka/ena/wea/addra/dina write, clkb = clk
-// with enb/addrb/doutb read
-tagvd u_tagvd_way0(
-    .clka  (clk                       ),
-    .ena   (1'b1                      ),
-    .wea   (tag_we_way[0]             ),
-    .addra (write_index               ),
-    .dina  (wtagvd_data               ),
-    .clkb  (clk                       ),
-    .enb   (tag_read                  ),
-    .addrb (index                     ),
-    .doutb (rtagvd_way[0]             )
-);
+// the lookup address of the access whose response is consumed this cycle
+always @(posedge clk) begin
+    if (read_go) last_va <= va;
+end
 
-data_ram u_way0_w0 (
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[0][0]              ),
-    .addra(write_index                ),
-    .dina (bank_din[ 31:  0]          ),
-    .clkb (clk                        ),
-    .enb  (rd_en[0]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[0][ 31:  0] )
-);
-data_ram u_way0_w4 (
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[0][1]              ),
-    .addra(write_index                ),
-    .dina (bank_din[ 63: 32]          ),
-    .clkb (clk                        ),
-    .enb  (rd_en[1]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[0][ 63: 32] )
-);
-data_ram u_way0_w8 (
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[0][2]              ),
-    .addra(write_index                ),
-    .dina (bank_din[ 95: 64]          ),
-    .clkb (clk                        ),
-    .enb  (rd_en[2]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[0][ 95: 64] )
-);
-data_ram u_way0_w12(
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[0][3]              ),
-    .addra(write_index                ),
-    .dina (bank_din[127: 96]          ),
-    .clkb (clk                        ),
-    .enb  (rd_en[3]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[0][127: 96] )
+// store line: take the hit way's line, put the merged word in its place
+always @(*) begin
+    store_line = rdata_way_line[hit_idx];
+    store_line[{write_word, 5'b0} +: 32] = write_data;
+end
+
+cache_lru4 #(.SETS(1 << IDX_W), .IDX_W(IDX_W)) u_lru(
+    .clk      (clk                       ),
+    .hit_upd  (read_use & read_hit       ),
+    .hit_way  (hit_idx                   ),
+    .fill_upd (refill_we                 ),
+    .fill_way (lookup_sel_reg            ),
+    .index    (last_index                ),
+    .lru_way  (lru_way                   )
 );
 
-tagvd u_tagvd_way1(
-    .clka  (clk                       ),
-    .ena   (1'b1                      ),
-    .wea   (tag_we_way[1]             ),
-    .addra (write_index               ),
-    .dina  (wtagvd_data               ),
-    .clkb  (clk                       ),
-    .enb   (tag_read                  ),
-    .addrb (index                     ),
-    .doutb (rtagvd_way[1]             )
+generate
+    for (g = 0; g < WAYS; g = g + 1) begin : g_way
+        assign {rtagvd_tag[g], rtagvd_v[g], rtagvd_d[g]} = rtagvd_way[g];
+
+        assign hit_way[g] = (rtagvd_tag[g] == pt) & rtagvd_v[g];
+
+        assign wr_way[g]      = write_req & hit_way[g];
+        assign wr_tag_way[g]  = wr_way[g] & need_d_we;
+
+        assign cacop_we_way [g] = cacop_en & (cacop_hit_mode ? hit_way[g]
+                                                             : (cacop_way == g));
+        assign refill_we_way[g] = refill_we & (lookup_sel_reg == g);
+
+        assign tag_we_way[g] = cacop_we_way[g] | refill_we_way[g] | wr_tag_way[g];
+    end
+endgenerate
+
+// RAM instances: single port, read latency 1.
+//   read  : read_go (a normal lookup; the whole line comes out)
+//   write : the store hit (whole line), a refill (whole line) or a cacop (tag
+//           only)
+// A cacop does not write data, so the line read out by its own lookup stays on
+// the data RAM outputs for the write-back.
+tagvd64 u_tagvd_way0(
+    .clka  (clk                                                          ),
+    .ena   (read_go | tag_we_way[0]        ),
+    .wea   (tag_we_way[0]                  ),
+    .addra (tag_we_way[0] ? write_index : index),
+    .dina  (wtagvd_data                                                  ),
+    .douta (rtagvd_way[0]                                                )
 );
 
-data_ram u_way1_w0 (
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[1][0]              ),
-    .addra(write_index                ),
-    .dina (bank_din[ 31:  0]          ),
-    .clkb (clk                        ),
-    .enb  (rd_en[0]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[1][ 31:  0] )
+cache_ram u_line_way0(
+    .clka  (clk                                                          ),
+    .ena   (read_go | refill_we_way[0] | wr_way[0]                       ),
+    .wea   (refill_we_way[0] | wr_way[0]                                 ),
+    .addra ((refill_we_way[0] | wr_way[0]) ? write_index : index         ),
+    .dina  (refill_we_way[0] ? refill_data : store_line                  ),
+    .douta (rdata_way_line[0]                                            )
 );
-data_ram u_way1_w4 (
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[1][1]              ),
-    .addra(write_index                ),
-    .dina (bank_din[ 63: 32]          ),
-    .clkb (clk                        ),
-    .enb  (rd_en[1]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[1][ 63: 32] )
+
+tagvd64 u_tagvd_way1(
+    .clka  (clk                                                          ),
+    .ena   (read_go | tag_we_way[1]        ),
+    .wea   (tag_we_way[1]                  ),
+    .addra (tag_we_way[1] ? write_index : index),
+    .dina  (wtagvd_data                                                  ),
+    .douta (rtagvd_way[1]                                                )
 );
-data_ram u_way1_w8 (
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[1][2]              ),
-    .addra(write_index                ),
-    .dina (bank_din[ 95: 64]          ),
-    .clkb (clk                        ),
-    .enb  (rd_en[2]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[1][ 95: 64] )
+
+cache_ram u_line_way1(
+    .clka  (clk                                                          ),
+    .ena   (read_go | refill_we_way[1] | wr_way[1]                       ),
+    .wea   (refill_we_way[1] | wr_way[1]                                 ),
+    .addra ((refill_we_way[1] | wr_way[1]) ? write_index : index         ),
+    .dina  (refill_we_way[1] ? refill_data : store_line                  ),
+    .douta (rdata_way_line[1]                                            )
 );
-data_ram u_way1_w12(
-    .clka (clk                        ),
-    .ena  (1'b1                       ),
-    .wea  (bank_we[1][3]              ),
-    .addra(write_index                ),
-    .dina  (bank_din[127: 96]         ),
-    .clkb (clk                        ),
-    .enb  (rd_en[3]                   ),
-    .addrb(index                      ),
-    .doutb(rdata_way_line[1][127: 96] )
+
+tagvd64 u_tagvd_way2(
+    .clka  (clk                                                          ),
+    .ena   (read_go | tag_we_way[2]        ),
+    .wea   (tag_we_way[2]                  ),
+    .addra (tag_we_way[2] ? write_index : index),
+    .dina  (wtagvd_data                                                  ),
+    .douta (rtagvd_way[2]                                                )
+);
+
+cache_ram u_line_way2(
+    .clka  (clk                                                          ),
+    .ena   (read_go | refill_we_way[2] | wr_way[2]                       ),
+    .wea   (refill_we_way[2] | wr_way[2]                                 ),
+    .addra ((refill_we_way[2] | wr_way[2]) ? write_index : index         ),
+    .dina  (refill_we_way[2] ? refill_data : store_line                  ),
+    .douta (rdata_way_line[2]                                            )
+);
+
+tagvd64 u_tagvd_way3(
+    .clka  (clk                                                          ),
+    .ena   (read_go | tag_we_way[3]        ),
+    .wea   (tag_we_way[3]                  ),
+    .addra (tag_we_way[3] ? write_index : index),
+    .dina  (wtagvd_data                                                  ),
+    .douta (rtagvd_way[3]                                                )
+);
+
+cache_ram u_line_way3(
+    .clka  (clk                                                          ),
+    .ena   (read_go | refill_we_way[3] | wr_way[3]                       ),
+    .wea   (refill_we_way[3] | wr_way[3]                                 ),
+    .addra ((refill_we_way[3] | wr_way[3]) ? write_index : index         ),
+    .dina  (refill_we_way[3] ? refill_data : store_line                  ),
+    .douta (rdata_way_line[3]                                            )
 );
 
 endmodule

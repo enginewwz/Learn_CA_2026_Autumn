@@ -142,7 +142,7 @@ wire [ 31:0] dc_refill_word;
 wire        should_write_back;
 wire        wb_sel;
 wire [31:0]  wb_pa;
-wire [127:0] wb_line;
+wire [511:0] wb_line;
 
 // bridge
 wire        bridge_if_req, bridge_if_flush, bridge_if_pending;
@@ -150,10 +150,10 @@ wire [ 4:0] bridge_inst_beat;      // beats already in bridge_inst_rdata
 wire [31:0] bridge_if_addr;
 wire        bridge_data_req, bridge_mem_pending;
 wire [31:0] bridge_data_addr;
-wire [127:0] bridge_data_wdata;
+wire [511:0] bridge_data_wdata;
 wire [ 3:0] bridge_data_we;
 wire [511:0] bridge_inst_rdata;   // 64B icache line, 16 beats
-wire [127:0] bridge_data_rdata;   // 16B dcache line, 4 beats
+wire [511:0] bridge_data_rdata;   // 64B dcache line, 16 beats
 
 // icache
 wire         ic_read_req, ic_read_use;
@@ -161,7 +161,7 @@ wire         ic_read_hit;
 wire [ 31:0] ic_read_data_0;
 wire [ 31:0] ic_read_data_1;
 
-// second word of a fetch pair: same 16B line, one word up
+// second word of a fetch pair: same 64B line, one word up
 wire [  3:0] if_wsel_1;
 wire         ic_cacop_en, ic_cacop_hit_mode;
 wire         ic_refill_we;
@@ -176,13 +176,14 @@ wire         dc_write_req;
 wire [ 11:0] dc_write_va;
 wire [ 31:0] dc_write_data;
 wire         dc_cacop_en, dc_cacop_hit_mode;
+wire         dc_rw_conflict;
 wire         dc_refill_we;
 wire         dc_refill_dirty;
-wire [127:0] dc_refill_data;
+wire [511:0] dc_refill_data;
 
 wire         dc_lookup_d;
 wire [ 31:0] dc_lookup_pa;
-wire [127:0] dc_lookup_line;
+wire [511:0] dc_lookup_line;
 wire         mem_hit_done, dc_lu_now;
 
 wire         if_lu_now;
@@ -323,14 +324,14 @@ assign if_rdata_1 = if_line_in             ? ic_refill_data[{if_wsel_1, 5'b0} +:
 // an uncached fetch has one beat only, so it can never return a pair, 
 // thus no need to care about the return value when in direct mode
 assign mem_rdata = mem_direct              ? bridge_data_rdata[31:0]
-                 : mem_state[cache_refill] ? dc_refill_data[{mem_va[3:2], 5'b0} +: 32]
+                 : mem_state[cache_refill] ? dc_refill_data[{mem_va[5:2], 5'b0} +: 32]
                  : dc_read_hit             ? dc_read_data
-                                           : dc_refill_data[{mem_va[3:2], 5'b0} +: 32];
+                                           : dc_refill_data[{mem_va[5:2], 5'b0} +: 32];
 
 // bridge requests
 assign bridge_if_req   = if_state[tlb_acc] & ~ if_abort
                        & (if_direct | ~ ic_read_hit);    // refill read / uncached fetch
-// a refill reads the 16B line, an uncached fetch / access must use the exact
+// a refill reads the 64B line, an uncached fetch / access must use the exact
 // address (the bridge issues a single beat for those)
 assign bridge_if_addr  = if_direct ? if_addr : {if_addr[31:6], 6'b0};
 assign bridge_if_flush = if_abort;
@@ -343,11 +344,11 @@ assign bridge_data_req = (mem_state[tlb_acc] & mem_direct & ~ mem_abort & ~ mem_
                        | wb_sel;                                                       // write-back
 
 assign bridge_data_addr  = wb_sel ? wb_pa
-                         : mem_direct ? mem_addr : {mem_addr[31:4], 4'b0};
+                         : mem_direct ? mem_addr : {mem_addr[31:6], 6'b0};
 assign bridge_data_we    = wb_sel                             ? 4'b1111   // write-back
                          : (mem_state[tlb_acc] & mem_direct)  ? mem_wstrb // uncached store
                                                               : 4'b0;     // refill read
-assign bridge_data_wdata = wb_sel ? wb_line : {96'b0, mem_stdata};
+assign bridge_data_wdata = wb_sel ? wb_line : {480'b0, mem_stdata};
 
 // MAT = coherent cached only; strongly / weakly ordered go straight to memory.
 // A cacop is never "direct": it targets a cache line, and the index class
@@ -412,7 +413,7 @@ end
 // and does not hand a response to the next access.
 assign mem_pending = ~ mem_state[idle]
                    & ~ mem_state[cache_refill]
-                   & ~(mem_state[tlb_acc]       & (mem_abort | mem_hit_done));
+                   & ~(mem_state[tlb_acc]       & (mem_abort | (mem_hit_done & ~ dc_rw_conflict)));
 
 always @(*) begin
     case (mem_state)
@@ -429,7 +430,7 @@ always @(*) begin
             end
             else if (mem_direct)                        next_mem_state = DIRECT_ACC; // uncached page
             else if (dc_read_hit) begin
-                if (mem_pre)                             next_mem_state = TLB_ACC;
+                if (~ dc_rw_conflict & mem_pre)          next_mem_state = TLB_ACC;
                 else                                     next_mem_state = IDLE;
             end
             else if (should_write_back)                 next_mem_state = CACHE_LOOKUP;
@@ -565,20 +566,24 @@ assign dc_refill_we = mem_state[mem_read] & ~ bridge_mem_pending & ~ mem_direct;
 
 assign ic_refill_data = bridge_inst_rdata;
 
-// the store's word inside the line is mem_va[3:2] (mem_line_addr_r is the line base, so its low bits are always zero)
+// The refill address is 64B aligned, so the store's word sits at
+// mem_va[5:2]; merge the store bytes into that word and put the word back into
+// the line that came out of memory.
 assign refill_bmask    = {{8{mem_wstrb[3]}}, {8{mem_wstrb[2]}},
                           {8{mem_wstrb[1]}}, {8{mem_wstrb[0]}}};
 
-assign refill_old_word = bridge_data_rdata[{mem_va[3:2], 5'b0} +: 32];
+assign refill_old_word = bridge_data_rdata[{mem_va[5:2], 5'b0} +: 32];
 
 assign dc_refill_word  = (refill_bmask & mem_stdata)
                        | (~ refill_bmask & refill_old_word);
 
 // read will return raw bridge_data_rdata
-assign dc_refill_data =  (mem_va[3:2] == 2'd0) ? {bridge_data_rdata[127: 32], dc_refill_word}
-                       : (mem_va[3:2] == 2'd1) ? {bridge_data_rdata[127: 64], dc_refill_word, bridge_data_rdata[ 31: 0]}
-                       : (mem_va[3:2] == 2'd2) ? {bridge_data_rdata[127: 96], dc_refill_word, bridge_data_rdata[ 63: 0]}
-                                               : {dc_refill_word, bridge_data_rdata[ 95: 0]};
+reg [511:0] dc_refill_data_r;
+always @(*) begin
+    dc_refill_data_r = bridge_data_rdata;
+    dc_refill_data_r[{mem_va[5:2], 5'b0} +: 32] = dc_refill_word;
+end
+assign dc_refill_data = dc_refill_data_r;
 
 // store hit: shares the cycle with the next access's lookup (see above)
 assign dc_write_req = mem_state[tlb_acc] & ~ mem_abort & ~ mem_cacop & ~ mem_direct & dc_read_hit
@@ -621,6 +626,7 @@ dcache u_dcache(
     .write_req          (dc_write_req       ),
     .write_va           (dc_write_va        ),
     .write_data         (dc_write_data      ),
+    .read_write_conflict(dc_rw_conflict     ),
     
     .cacop_en           (dc_cacop_en        ),
     .cacop_hit_mode     (dc_cacop_hit_mode  ),

@@ -23,7 +23,7 @@
 module bp(
     input  wire        clk,
     input  wire        reset,       // clears the valid bits
-    input  wire        flush,       // ditto, drives it from the tlb change
+    input  wire        flush,       // ditto, driven by an ASID (page table) switch
 
     // read: preif va -> next cycle
     input  wire [31:0] preif_va,

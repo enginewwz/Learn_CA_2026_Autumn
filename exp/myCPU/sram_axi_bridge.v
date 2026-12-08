@@ -19,9 +19,9 @@ module sram_axi_bridge(
     input  wire        data_req,
     input  wire [ 3:0] data_we,      // byte strobes; 4'b0 = read
     input  wire [31:0] data_addr,
-    input  wire [127:0] data_wdata,  // beat 0 at [31:0]
-    input  wire        data_line,    // 1: 4-beat burst, 0: single beat
-    output wire [127:0] data_rdata,
+    input  wire [511:0] data_wdata,  // beat 0 at [31:0]
+    input  wire        data_line,    // 1: 16-beat burst (64B line), 0: single beat
+    output wire [511:0] data_rdata,
     output wire        mem_pending,
 
     // AXI3
@@ -87,19 +87,19 @@ reg  [3:0] mem_write_state, next_mem_write_state;
 
 reg [31:0] inst_addr_r, rd_addr_r;
 reg [31:0] awaddr_r, wdata_r;
-reg [127:0] wdata128_r;   // whole line of a burst write, latched with the AW
+reg [511:0] wdata512_r;   // whole line of a burst write, latched with the AW
 reg [ 3:0] wstrb_r;
 reg        inst_arprot0_r, mem_arprot0_r, awprot0_r;
 
 // burst flags, latched with the address
 reg inst_line_r, rd_line_r, wr_line_r;
 
-// read beat collection, one set per read channel.  The icache line is 64B (16
-// beats), the dcache line stays 16B (4 beats).
+// read beat collection, one set per read channel.  Both lines are 64B
+// (16 beats).
 reg  [ 3:0] icnt;
-reg  [ 1:0] mcnt;
+reg  [ 3:0] mcnt;
 reg  [511:0] ibuf;
-reg  [127:0] mbuf;
+reg  [511:0] mbuf;
 // beat counter for the sequential fetch: 5 bits so it reads 16 (not 0) after the
 // last beat of a full line; the mmu compares the word offset against its low 4
 // bits, so the wrap at 16 is what keeps word 15 out of the streaming window
@@ -108,12 +108,12 @@ reg  [ 4:0] inst_beat_r;
 // write beat issue
 reg mem_write_entry_cycle;
 
-reg  [ 1:0] w_cnt;
+reg  [ 3:0] w_cnt;
 reg         aw_done, w_done;
 
 reg [31:0]  awaddr_c;
 reg [31:0]  wdata_c;
-reg [127:0] wdata128_c;
+reg [511:0] wdata512_c;
 reg [3:0]   wstrb_c;
 reg         awprot0_c, wr_line_c;
 
@@ -163,13 +163,13 @@ assign arburst = 2'b01; // INCR
 assign arlock  = 2'b0;
 assign arcache = 4'b0011;
 assign arlen   = inst_state[req] ? (inst_line_r ? 8'd15 : 8'd0)
-                                 : (rd_line_r   ? 8'd3  : 8'd0);
+                                 : (rd_line_r   ? 8'd15 : 8'd0);
 
 assign awsize  = 3'd2;
 assign awburst = 2'b01;
 assign awlock  = 2'b0;
 assign awcache = 4'b0011;
-assign awlen   = wr_line_r ? 8'd3 : 8'd0;
+assign awlen   = wr_line_r ? 8'd15 : 8'd0;
 
 assign arprot[0] = inst_state[req] ? inst_arprot0_r : mem_arprot0_r;
 assign arprot[1] = 1'b0;
@@ -210,7 +210,7 @@ always @(posedge clk) begin
     if (w_capture) begin
         awaddr_c  <= data_addr;
         wdata_c   <= data_wdata[31:0];
-        wdata128_c<= data_wdata;
+        wdata512_c<= data_wdata;
         wstrb_c   <= data_we;
         awprot0_c <= (crmd_plv == 2'b00);
         wr_line_c <= data_line;
@@ -221,7 +221,7 @@ always @(posedge clk) begin
     if (mem_write_take) begin
         awaddr_r  <= waw_req ? awaddr_c : data_addr;
         wdata_r   <= waw_req ? wdata_c : data_wdata[31:0];
-        wdata128_r<= waw_req ? wdata128_c : data_wdata;
+        wdata512_r<= waw_req ? wdata512_c : data_wdata;
         wstrb_r   <= waw_req ? wstrb_c : data_we;
         awprot0_r <= waw_req ? awprot0_c : (crmd_plv == 2'b00);
         wr_line_r <= waw_req ? wr_line_c : data_line;
@@ -281,8 +281,8 @@ end
 assign inst_beat = inst_beat_r;
 
 always @(posedge clk2) begin
-    if (mem_read_take)          mcnt <= 2'b0;
-    else if (mem_read_rsp_fire) mcnt <= mcnt + 2'd1;
+    if (mem_read_take)          mcnt <= 4'b0;
+    else if (mem_read_rsp_fire) mcnt <= mcnt + 4'd1;
 end
 
 always @(posedge clk2) begin
@@ -293,41 +293,41 @@ always @(posedge clk2) begin
     if (mem_read_rsp_fire) mbuf[mcnt*32 +: 32] <= rdata;
 end
 
-// A line refill is always a 4-beat burst (arlen=3), so on its last beat the
-// line is the three beats already collected in the buffer plus the beat on the
-// bus; an uncached access is a single beat at position 0.  Building the line
-// this way keeps the 128-bit variable shifter (a 4:1 mux on every bit) out of
-// the AXI rdata -> cache data RAM / load-data path.
+// A line refill is always a 16-beat burst (arlen=15), so on its last beat the
+// line is the fifteen beats already collected in the buffer plus the beat on
+// the bus; an uncached access is a single beat at position 0.  Building the
+// line this way keeps the 512-bit variable shifter (a 16:1 mux on every bit)
+// out of the AXI rdata -> cache data RAM / load-data path.
 assign inst_rdata = (inst_state[rsp]     & ~ inst_read_rsp_done_r)
                   ? (inst_line_r ? {rdata, ibuf[479:0]} : {480'b0, rdata})
                   : ibuf;
 assign data_rdata = (mem_read_state[rsp] & ~ mem_read_rsp_done_r)
-                  ? (rd_line_r ? {rdata, mbuf[95:0]} : {96'b0, rdata})
+                  ? (rd_line_r ? {rdata, mbuf[479:0]} : {480'b0, rdata})
                   : mbuf;
 
-// write beats: AW is one beat, W is one or four
+// write beats: AW is one beat, W is one or sixteen
 assign awvalid = mem_write_state[req] & ~ aw_done;
 assign wvalid  = mem_write_state[req] & ~ w_done;
-assign wlast   = wvalid & (wr_line_r ? (w_cnt == 2'd3) : 1'b1);
+assign wlast   = wvalid & (wr_line_r ? (w_cnt == 4'd15) : 1'b1);
 
-assign wdata   = wr_line_r ? wdata128_r[32*w_cnt +: 32] : wdata_r;
+assign wdata   = wr_line_r ? wdata512_r[32*w_cnt +: 32] : wdata_r;
 assign wstrb   = wr_line_r ? 4'b1111 : wstrb_r;
 
 assign aw_fire = awvalid & awready;
 assign w_fire  = wvalid  & wready;
-assign w_last_fire = w_fire & (wr_line_r ? (w_cnt == 2'd3) : 1'b1);
+assign w_last_fire = w_fire & (wr_line_r ? (w_cnt == 4'd15) : 1'b1);
 
 always @(posedge clk2) begin
     if (reset | mem_write_take) begin
-        w_cnt   <= 2'b0;
+        w_cnt   <= 4'b0;
         aw_done <= 1'b0;
         w_done  <= 1'b0;
     end
     else begin
         if (aw_fire) aw_done <= 1'b1;
         if (w_fire) begin
-            w_cnt <= w_cnt + 2'd1;
-            if (w_cnt == (wr_line_r ? 2'd3 : 2'd0)) w_done <= 1'b1;
+            w_cnt <= w_cnt + 4'd1;
+            if (w_cnt == (wr_line_r ? 4'd15 : 4'd0)) w_done <= 1'b1;
         end
     end
 end

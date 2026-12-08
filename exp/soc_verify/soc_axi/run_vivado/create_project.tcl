@@ -54,34 +54,25 @@ if {[llength $ClkPll]} {
     puts "WARNING: clk_pll IP not found; 18 ns / 9 ns clocking was not applied"
 }
 
-# --- the four cache RAM IPs --------------------------------------------------
-# icache.v / dcache.v instantiate FOUR MORE RAMs that are not in
-# rtl/xilinx_ip; they used to live only in the git-ignored project/ tree that
-# this script deletes at the top.  Regenerate them as blk_mem_gen 8.4:
-#   inst_ram :  64 x 512, single port,      WRITE_FIRST (64B icache line)
-#   tagvd64  :  64 x  22, single port,      NO_CHANGE   (icache tag + valid + dirty)
-#   data_ram : 256 x  32, pseudo dual port, NO_CHANGE   (16B dcache data bank)
-#   tagvd    : 256 x  22, pseudo dual port, NO_CHANGE   (dcache tag + valid + dirty)
-#
-# The two dcache RAMs are *pseudo dual port* (= Vivado's Simple_Dual_Port_RAM):
-# a write port A plus a read port B, so dcache.v can write a store hit in the
-# same cycle it issues the next access's lookup.  A read of the address that
-# port A writes in that cycle returns the OLD contents -- blk_mem_gen has no
-# write-first path to port B and dcache.v bypasses the store data itself, so do
-# NOT enable any write-through option here.
-#   single port : clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0], douta[W-1:0]
-#   pseudo dual : clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0],
-#                 clkb, enb, addrb[A-1:0], doutb[W-1:0]
-# (addra/addrb are 6 bits for the icache RAMs -- 64 sets -- and 8 for the dcache
-# RAMs; clkb is tied to clk in dcache.v, the two ports are not independent)
+# --- the cache RAM IPs -------------------------------------------------------
+# icache.v / dcache.v both use the SAME two single-port RAM shapes, 4 ways each
+# (64 sets / 64B line):
+#   cache_ram :  64 x 512, single port,     WRITE_FIRST (64B line)
+#   tagvd64   :  64 x  22, single port,     NO_CHANGE   (tag + valid + dirty)
+# The dcache store writes the whole line back (its word replaced), which is why
+# it can use the same single-port line RAM as the icache; a store hit and the
+# next access's lookup cannot share the port, so dcache.v reports
+# read_write_conflict and the mmu re-issues the lookup one cycle later.
+#   single port : clka, ena, wea[0:0], addra[5:0], dina[W-1:0], douta[W-1:0]
 # local_testbench/cache_ram_sim.v is the iverilog stand-in for the same
 # contract.
 #
-# bp.v (branch predictor, not wired into the core yet) adds three more pseudo
-# dual port RAMs, same contract:
+# bp.v (branch predictor) adds three pseudo dual port RAMs, same contract:
 #   btb_tgt  : 512 x 30  (BTB target va[31:2])
 #   btb_tag  : 512 x 21  (BTB {va[31:12], type})
 #   bht      : 2048 x  2 (BHT 2bit counter, one table per pc[2])
+#   pseudo dual : clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0],
+#                 clkb, enb, addrb[A-1:0], doutb[W-1:0]
 proc make_cache_ram {name width depth mode ports} {
     global ScriptDir
     if {[file exists $ScriptDir/../rtl/xilinx_ip/$name/$name.xci]} {
@@ -124,17 +115,15 @@ proc make_cache_ram {name width depth mode ports} {
     puts "cache RAM IP $name: generated ($depth x $width, $mode, $ports)"
 }
 
-make_cache_ram inst_ram 512  64 WRITE_FIRST sp
+make_cache_ram cache_ram 512  64 WRITE_FIRST sp
 make_cache_ram tagvd64   22  64 NO_CHANGE   sp
-make_cache_ram data_ram  32 256 NO_CHANGE   sdp
-make_cache_ram tagvd     22 256 NO_CHANGE   sdp
 make_cache_ram btb_tgt   30 512 NO_CHANGE   sdp
 make_cache_ram btb_tag   21 512 NO_CHANGE   sdp
 make_cache_ram bht        2 2048 NO_CHANGE  sdp
 
 # Fail loudly if any IP did not make it into the project, instead of letting
 # synthesis/simulation report "module not found" much later.
-foreach ip {axi_ram clk_pll axi_crossbar_1x2 inst_ram data_ram tagvd tagvd64 \
+foreach ip {axi_ram clk_pll axi_crossbar_1x2 cache_ram tagvd64 \
             btb_tgt btb_tag bht} {
     if {[llength [get_ips -quiet $ip]] == 0} {
         error "IP '$ip' is missing from the project (see the messages above)"

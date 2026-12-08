@@ -298,6 +298,7 @@ wire [12:0] mem_excp_cause_0;
 wire        mem_tlb, mem_cacop, mem_cacop_ic;
 wire [ 4:0] mem_cacop_code;
 wire        mem_tlb_chk, mem_map_wr, mem_crmd_tlb_cacop;
+wire        mem_asid_wr;
 wire [12:0] mem_tlb_cause;
 
 // WB
@@ -307,6 +308,7 @@ wire        rf_we_0, rf_we_1, rf_we_csr;
 wire [ 4:0] rf_waddr_0, rf_waddr_1;
 wire [31:0] rf_wdata_0, rf_wdata_1, rf_wdata_csr;
 reg         wb_excp_ertn, wb_excp, wb_ertn, wb_crmd_tlb_cacop;
+reg         wb_asid_wr;          // BTB flush: an ASID (page table) switch committed
 reg  [31:0] wb_excp_badv;
 wire [ 5:0] excp_ecode;
 wire        excp_badv_en, excp_tlb;
@@ -1201,7 +1203,7 @@ assign bp_wr_bht  = id_br_resolve_0 ? id_bht_new_0   : id_bht_new_1;
 bp u_bp(
     .clk       (clk                     ),
     .reset     (reset                   ),
-    .flush     (wb_crmd_tlb_cacop       ),
+    .flush     (wb_asid_wr              ),
     .preif_va  (nextpc                  ),
     .allow     (allow[IF]               ),
     .pred      ({if_pred_1, if_pred_0}  ),
@@ -1475,19 +1477,29 @@ assign mem_map_wr   = csr_ctl_0[MEM][CSR_WE] & (csr_num_0[MEM] == CSR_CRMD
 
 assign mem_cacop_ic = mem_cacop & (cacop_code_0[2:0] == 3'd0) & allow[MEM];
 
-// the mapping changed (CSR / TLB) or the icache was invalidated: the predictor
-// is flushed by this, every one of them can change the code behind a va
+// Fetch redirect: any mapping change (CRMD / DMW / ASID / TLB) or an icache
+// cacop can change the code behind a VA, so the fetch is redirected.
 assign mem_crmd_tlb_cacop = mem_map_wr | mem_tlb | mem_cacop_ic;
+
+// BTB flush: only a page-table switch (ASID write) invalidates the predictor.
+// The BTB stores VA->VA; TLB / CRMD / DMW writes only change VA->PA and an
+// icache cacop only rewrites code bytes, so they no longer clear the whole BTB.
+// (A cacop that replaces a taken branch by a non-branch can leave a stale entry;
+// if such self-modifying code is ever used, add mem_cacop_ic to this flush.)
+assign mem_asid_wr = csr_ctl_0[MEM][CSR_WE] & (csr_num_0[MEM] == CSR_ASID)
+                   & ~ mem_excp_0;
 
 always @(posedge clk) begin
     if (reset) begin
         wb_crmd_tlb_cacop <= 1'b0;
+        wb_asid_wr        <= 1'b0;
         wb_excp           <= 1'b0;
         wb_ertn           <= 1'b0;
         wb_excp_ertn      <= 1'b0;
     end
     else begin
         wb_crmd_tlb_cacop <= mem_crmd_tlb_cacop & cur_valid_0[MEM];
+        wb_asid_wr        <= mem_asid_wr & cur_valid_0[MEM];
         wb_excp           <= mem_excp_0 & cur_valid_0[MEM];
         wb_ertn           <= csr_ctl_0[MEM][CSR_ERTN] & ~ mem_excp_0 & cur_valid_0[MEM];
         wb_excp_ertn      <= (csr_ctl_0[MEM][CSR_ERTN] | mem_excp_0) & cur_valid_0[MEM];
