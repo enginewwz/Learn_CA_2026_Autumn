@@ -16,14 +16,14 @@
 //        it against the tag coming out of the RAM.  Both slots are always
 //        returned: the top level drops the second one when the pair crosses
 //        the icache line.
-// write: one entry per cycle.  `wr_is_br` is the entry's new valid bit: a
-//        resolved branch writes valid=1 plus target/type (and a conditional
-//        branch steps the 2bit counter); a *prediction miss on a non-branch*
-//        writes only valid=0, clearing the stale entry.  A read of the entry
-//        written in the same cycle sees the old entry: no write -> read bypass.
+// write: one branch (slot 0) per cycle: write the BTB entry and, for a
+//        conditional branch, the 2bit counter (the caller provides the new
+//        value).  A read of the entry written in the same cycle sees the old
+//        entry: no write -> read bypass.
 module bp(
     input  wire        clk,
     input  wire        reset,       // clears the valid bits
+    input  wire        flush,       // ditto, drives it from the tlb change
 
     // read: preif va -> next cycle
     input  wire [31:0] preif_va,
@@ -34,10 +34,9 @@ module bp(
     output wire [31:0] tgt_0,       // 0: no entry
     output wire [31:0] tgt_1,       // 0: no entry
 
-    // write: one entry per cycle
+    // write: slot 0 branch
     input  wire        wr_en,
     input  wire [31:0] wr_pc,
-    input  wire        wr_is_br,    // 1: branch -> valid=1, 0: clear the entry
     input  wire        wr_type,     // 1: conditional branch
     input  wire [31:0] wr_target,
     input  wire [ 1:0] wr_bht       // the new counter of wr_pc
@@ -72,8 +71,7 @@ assign bht_idx_odd  = va_odd [13:3];
 assign rd_va_hi   = preif_va[31:12];
 assign rd_sel     = preif_va[2];            // which table holds preif_va
 
-// valid bits: plain flip-flops; reset clears them, and every predictor write
-// sets the addressed entry to wr_is_br (1 = branch, 0 = not a branch)
+// valid bits: plain flip-flops, set with the entry, cleared by reset / flush
 reg [511:0] valid_even, valid_odd;
 
 // the lookup result, one cycle later in IF.  The valid bits are read in the
@@ -84,7 +82,7 @@ reg         rd_sel_r, allow_r;
 reg         v_pc_r, v_pc4_r;
 
 always @(posedge clk) begin
-    if (reset) begin
+    if (reset | flush) begin
         rd_va_hi_r <= 20'b0;
         rd_sel_r   <= 1'b0;
         allow_r    <= 1'b0;
@@ -104,13 +102,13 @@ assign wr_even = wr_en & ~ wr_pc[2];
 assign wr_odd  = wr_en &   wr_pc[2];
 
 always @(posedge clk) begin
-    if (reset) begin
+    if (reset | flush) begin
         valid_even <= 512'b0;
         valid_odd  <= 512'b0;
     end
     else begin
-        if (wr_even) valid_even[wr_pc[11:3]] <= wr_is_br;
-        if (wr_odd ) valid_odd [wr_pc[11:3]] <= wr_is_br;
+        if (wr_even) valid_even[wr_pc[11:3]] <= 1'b1;
+        if (wr_odd ) valid_odd [wr_pc[11:3]] <= 1'b1;
     end
 end
 
@@ -138,7 +136,7 @@ assign pred[1] = allow_r & hit_pc4 & (tt_pc4[0] ? bht_1[1] : 1'b1);
 btb_tgt u_tgt_even(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_even & wr_is_br        ),
+    .wea   (wr_even                   ),
     .addra (wr_pc[11:3]               ),
     .dina  (wr_target[31:2]           ),
     .clkb  (clk                       ),
@@ -150,7 +148,7 @@ btb_tgt u_tgt_even(
 btb_tgt u_tgt_odd(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_odd & wr_is_br         ),
+    .wea   (wr_odd                    ),
     .addra (wr_pc[11:3]               ),
     .dina  (wr_target[31:2]           ),
     .clkb  (clk                       ),
@@ -162,7 +160,7 @@ btb_tgt u_tgt_odd(
 btb_tag u_tag_even(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_even & wr_is_br        ),
+    .wea   (wr_even                   ),
     .addra (wr_pc[11:3]               ),
     .dina  ({wr_pc[31:12], wr_type}   ),
     .clkb  (clk                       ),
@@ -174,7 +172,7 @@ btb_tag u_tag_even(
 btb_tag u_tag_odd(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_odd & wr_is_br         ),
+    .wea   (wr_odd                    ),
     .addra (wr_pc[11:3]               ),
     .dina  ({wr_pc[31:12], wr_type}   ),
     .clkb  (clk                       ),
@@ -186,7 +184,7 @@ btb_tag u_tag_odd(
 bht u_bht_even(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_even & wr_type & wr_is_br),
+    .wea   (wr_even & wr_type         ),
     .addra (wr_pc[13:3]               ),
     .dina  (wr_bht                    ),
     .clkb  (clk                       ),
@@ -198,7 +196,7 @@ bht u_bht_even(
 bht u_bht_odd(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_odd & wr_type & wr_is_br ),
+    .wea   (wr_odd & wr_type          ),
     .addra (wr_pc[13:3]               ),
     .dina  (wr_bht                    ),
     .clkb  (clk                       ),

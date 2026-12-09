@@ -245,13 +245,10 @@ wire        slot1_br_ok;
 // slot-1 branch update (resolved in ID, predictor written in the resolution cycle)
 wire        id_br_cond_1, id_br_resolve_1;
 wire [ 1:0] id_bht_new_1;
-// predictor write port: one writer, slot 0 wins; written one cycle later
-wire        bp_wr_en_id, bp_wr_type_id, bp_wr_is_br_id;
-wire [31:0] bp_wr_pc_id, bp_wr_tgt_id;
-wire [ 1:0] bp_wr_bht_id;
-reg         bp_wr_en_reg, bp_wr_type_reg, bp_wr_is_br_reg;
-reg  [31:0] bp_wr_pc_reg, bp_wr_tgt_reg;
-reg  [ 1:0] bp_wr_bht_reg;
+// predictor write port: one writer, slot 0 wins
+wire        bp_wr_en, bp_wr_type;
+wire [31:0] bp_wr_pc, bp_wr_tgt;
+wire [ 1:0] bp_wr_bht;
 // one shared branch redirect, per-slot source flags
 wire        br_miss_id;
 wire [11:0] id_alu_op_1;
@@ -1195,42 +1192,16 @@ assign id_bht_new_1    = br_taken_id_1
                        : ((bht_id_1 == 2'b00) ? 2'b00 : bht_id_1 - 2'b01);
 
 // one writer per cycle: slot 0 wins
-// A resolved branch writes its entry (valid=1, target/type/BHT).  A
-// prediction miss on a *non-branch* writes the same index with is_br=0, which
-// only clears that entry's valid bit.  This replaces the global flush: a stale
-// BTB line is repaired when the instruction behind that VA is fetched and the
-// prediction turns out to be wrong, regardless of page-table changes.
-wire bp_wr_s0 = id_br_resolve_0 | (br_miss_id_0 & ~ id_br_is_0);
-wire bp_wr_s1 = id_br_resolve_1 | (br_miss_id_1 & ~ id_is_br_1);
-assign bp_wr_en_id    = bp_wr_s0 | bp_wr_s1;
-assign bp_wr_pc_id    = bp_wr_s0 ? pc_0[ID] : pc_1[ID];
-assign bp_wr_is_br_id = bp_wr_s0 ? id_br_resolve_0 : id_br_resolve_1;
-assign bp_wr_type_id  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_cond_0 : 1'b0)
-                                 : (id_br_resolve_1 ? id_br_cond_1 : 1'b0);
-assign bp_wr_tgt_id   = bp_wr_s0 ? br_target_id_0 : br_target_id_1;
-assign bp_wr_bht_id   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
-
-// Delay the predictor write by one cycle.  The fields are captured in the
-// resolution/error cycle; the next cycle they drive bp's write port.  A new
-// branch/error can appear in ID in that next cycle, but it is only captured at
-// the same edge, so the single write port never sees two updates at once.
-always @(posedge clk) begin
-    if (reset) begin
-        bp_wr_en_reg <= 1'b0;
-    end
-    else begin
-        bp_wr_en_reg    <= bp_wr_en_id;
-        bp_wr_pc_reg    <= bp_wr_pc_id;
-        bp_wr_type_reg  <= bp_wr_type_id;
-        bp_wr_tgt_reg   <= bp_wr_tgt_id;
-        bp_wr_bht_reg   <= bp_wr_bht_id;
-        bp_wr_is_br_reg <= bp_wr_is_br_id;
-    end
-end
+assign bp_wr_en   = id_br_resolve_0 | id_br_resolve_1;
+assign bp_wr_pc   = id_br_resolve_0 ? pc_0[ID]       : pc_1[ID];
+assign bp_wr_type = id_br_resolve_0 ? id_br_cond_0   : id_br_cond_1;
+assign bp_wr_tgt  = id_br_resolve_0 ? br_target_id_0 : br_target_id_1;
+assign bp_wr_bht  = id_br_resolve_0 ? id_bht_new_0   : id_bht_new_1;
 
 bp u_bp(
     .clk       (clk                     ),
     .reset     (reset                   ),
+    .flush     (wb_crmd_tlb_cacop       ),
     .preif_va  (nextpc                  ),
     .allow     (allow[IF]               ),
     .pred      ({if_pred_1, if_pred_0}  ),
@@ -1238,12 +1209,11 @@ bp u_bp(
     .bht_1     (if_bht_1                ),
     .tgt_0     (if_tgt_0                ),
     .tgt_1     (if_tgt_1                ),
-    .wr_en     (bp_wr_en_reg            ),
-    .wr_pc     (bp_wr_pc_reg            ),
-    .wr_type   (bp_wr_type_reg          ),
-    .wr_target (bp_wr_tgt_reg           ),
-    .wr_bht    (bp_wr_bht_reg           ),
-    .wr_is_br  (bp_wr_is_br_reg         )
+    .wr_en     (bp_wr_en                ),
+    .wr_pc     (bp_wr_pc                ),
+    .wr_type   (bp_wr_type              ),
+    .wr_target (bp_wr_tgt               ),
+    .wr_bht    (bp_wr_bht               )
 );
 
 
