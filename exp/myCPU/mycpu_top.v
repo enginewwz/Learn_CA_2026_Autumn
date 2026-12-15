@@ -180,6 +180,7 @@ wire        sel_era, sel_eentry, sel_wb_seq, sel_br, sel_cur_br, sel_seq;
 // its prediction / counters / targets arrive together with the fetch in IF
 wire        if_pred_0, if_pred_1;   // the pair's two words are predicted taken
 wire [ 1:0] if_bht_0,  if_bht_1;    // their 2bit counters, read at the fetch
+wire [11:0] if_bht_idx_0, if_bht_idx_1; // gshare indices used for those reads
 wire [31:0] if_tgt_0,  if_tgt_1;    // their predicted targets
 wire        if_pair;                // this fetch really returns two words
 wire [31:0] if_pred_nextpc;         // fetch address the prediction asks for
@@ -193,6 +194,7 @@ reg  [12:0] excp_id_0, excp_id_1, excp_id_2;
 // the prediction made when this instruction was fetched, carried with it
 reg         pred_id_0, pred_id_1, pred_id_2;
 reg  [ 1:0] bht_id_0,  bht_id_1,  bht_id_2;
+reg  [11:0] bht_idx_id_0, bht_idx_id_1, bht_idx_id_2;
 reg  [31:0] pred_tgt_id_0, pred_tgt_id_1, pred_tgt_id_2;
 wire [ 1:0] id_deq, id_occ, id_tail;
 wire        id_fill, id_fill_0, id_fill_1, id_room;
@@ -207,9 +209,11 @@ wire [31:0] id_fill_inst_0,  id_fill_inst_1;
 wire [12:0] id_fill_excp_0,  id_fill_excp_1;
 wire        id_fill_pred_0,  id_fill_pred_1;
 wire [ 1:0] id_fill_bht_0,   id_fill_bht_1;
+wire [11:0] id_fill_bht_idx_0, id_fill_bht_idx_1;
 wire [31:0] id_fill_ptgt_0,  id_fill_ptgt_1;
 wire        id_shift_pred_0, id_shift_pred_1, id_shift_pred_2;
 wire [ 1:0] id_shift_bht_0,  id_shift_bht_1,  id_shift_bht_2;
+wire [11:0] id_shift_bht_idx_0, id_shift_bht_idx_1, id_shift_bht_idx_2;
 wire [31:0] id_shift_ptgt_0, id_shift_ptgt_1, id_shift_ptgt_2;
 wire        id_issue_0, id_issue_1, id_issue_1_ok;
 
@@ -249,6 +253,8 @@ wire [ 1:0] id_bht_new_1;
 wire        bp_wr_en, bp_wr_type;
 wire [31:0] bp_wr_pc, bp_wr_tgt;
 wire [ 1:0] bp_wr_bht;
+wire [11:0] bp_wr_bht_idx;
+wire        bp_wr_taken, bp_wr_ghr_en;
 // one shared branch redirect, per-slot source flags
 wire        br_miss_id;
 wire [11:0] id_alu_op_1;
@@ -675,6 +681,9 @@ assign id_shift_pred_2 = (id_deq == 2'd0) ? pred_id_2 : 1'b0;
 assign id_shift_bht_0  = (id_deq == 2'd0) ? bht_id_0  : (id_deq == 2'd1) ? bht_id_1  : bht_id_2;
 assign id_shift_bht_1  = (id_deq == 2'd0) ? bht_id_1  : (id_deq == 2'd1) ? bht_id_2  : 2'b0;
 assign id_shift_bht_2  = (id_deq == 2'd0) ? bht_id_2  : 2'b0;
+assign id_shift_bht_idx_0 = (id_deq == 2'd0) ? bht_idx_id_0 : (id_deq == 2'd1) ? bht_idx_id_1 : bht_idx_id_2;
+assign id_shift_bht_idx_1 = (id_deq == 2'd0) ? bht_idx_id_1 : (id_deq == 2'd1) ? bht_idx_id_2 : 12'b0;
+assign id_shift_bht_idx_2 = (id_deq == 2'd0) ? bht_idx_id_2 : 12'b0;
 assign id_shift_ptgt_0 = (id_deq == 2'd0) ? pred_tgt_id_0 : (id_deq == 2'd1) ? pred_tgt_id_1 : pred_tgt_id_2;
 assign id_shift_ptgt_1 = (id_deq == 2'd0) ? pred_tgt_id_1 : (id_deq == 2'd1) ? pred_tgt_id_2 : 32'b0;
 assign id_shift_ptgt_2 = (id_deq == 2'd0) ? pred_tgt_id_2 : 32'b0;
@@ -692,6 +701,8 @@ assign id_fill_pred_0 = if_pred_0;
 assign id_fill_pred_1 = if_pred_1;
 assign id_fill_bht_0  = if_bht_0;
 assign id_fill_bht_1  = if_bht_1;
+assign id_fill_bht_idx_0 = if_bht_idx_0;
+assign id_fill_bht_idx_1 = if_bht_idx_1;
 assign id_fill_ptgt_0 = if_tgt_0;
 assign id_fill_ptgt_1 = if_tgt_1;
 
@@ -724,6 +735,9 @@ always @(posedge clk) begin
             bht_id_0  <= id_fill_bht_0;
             bht_id_1  <= id_fill_bht_1;
             bht_id_2  <= 2'b0;
+            bht_idx_id_0 <= id_fill_bht_idx_0;
+            bht_idx_id_1 <= id_fill_bht_idx_1;
+            bht_idx_id_2 <= 12'b0;
             pred_tgt_id_0 <= id_fill_ptgt_0;
             pred_tgt_id_1 <= id_fill_ptgt_1;
             pred_tgt_id_2 <= 32'b0;
@@ -747,6 +761,9 @@ always @(posedge clk) begin
             bht_id_0  <= id_shift_bht_0;
             bht_id_1  <= id_fill_bht_0;
             bht_id_2  <= id_fill_bht_1;
+            bht_idx_id_0 <= id_shift_bht_idx_0;
+            bht_idx_id_1 <= id_fill_bht_idx_0;
+            bht_idx_id_2 <= id_fill_bht_idx_1;
             pred_tgt_id_0 <= id_shift_ptgt_0;
             pred_tgt_id_1 <= id_fill_ptgt_0;
             pred_tgt_id_2 <= id_fill_ptgt_1;
@@ -770,6 +787,9 @@ always @(posedge clk) begin
             bht_id_0  <= id_shift_bht_0;
             bht_id_1  <= id_shift_bht_1;
             bht_id_2  <= id_shift_bht_2;
+            bht_idx_id_0 <= id_shift_bht_idx_0;
+            bht_idx_id_1 <= id_shift_bht_idx_1;
+            bht_idx_id_2 <= id_shift_bht_idx_2;
             pred_tgt_id_0 <= id_shift_ptgt_0;
             pred_tgt_id_1 <= id_shift_ptgt_1;
             pred_tgt_id_2 <= id_shift_ptgt_2;
@@ -1173,9 +1193,11 @@ br u_br_1(
 // ID: branch predictor update
 // ---------------------------------------------------------------------------
 //   The BTB/BHT is written when the branch really resolves: the entry learns the target / type, the
-//   counter steps by the real direction.  The prediction that was made at the
-//   branch's own fetch is carried along in the ID slot; a disagreement kills
-//   the wrong-path fetch and redirects (taken -> target, not taken -> pc + 4).
+//   counter at the saved gshare index steps by the real direction, and a
+//   conditional branch shifts its real direction into the GHR.  The prediction
+//   that was made at the branch's own fetch is carried along in the ID slot; a
+//   disagreement kills the wrong-path fetch and redirects (taken -> target,
+//   not taken -> pc + 4).
 // ===========================================================================
 assign id_br_is_0      = inst_b | inst_bl | inst_jirl
                        | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
@@ -1197,6 +1219,12 @@ assign bp_wr_pc   = id_br_resolve_0 ? pc_0[ID]       : pc_1[ID];
 assign bp_wr_type = id_br_resolve_0 ? id_br_cond_0   : id_br_cond_1;
 assign bp_wr_tgt  = id_br_resolve_0 ? br_target_id_0 : br_target_id_1;
 assign bp_wr_bht  = id_br_resolve_0 ? id_bht_new_0   : id_bht_new_1;
+// gshare: write the counter at the index saved when this branch was fetched.
+// The GHR shifts only for a conditional branch resolution, and never on a
+// cycle in which the WB flush kills that ID instruction.
+assign bp_wr_bht_idx = id_br_resolve_0 ? bht_idx_id_0 : bht_idx_id_1;
+assign bp_wr_taken   = id_br_resolve_0 ? br_taken_id_0 : br_taken_id_1;
+assign bp_wr_ghr_en  = bp_wr_en & bp_wr_type & ~ wb_flush;
 
 bp u_bp(
     .clk       (clk                     ),
@@ -1207,13 +1235,18 @@ bp u_bp(
     .pred      ({if_pred_1, if_pred_0}  ),
     .bht_0     (if_bht_0                ),
     .bht_1     (if_bht_1                ),
+    .bht_idx_0 (if_bht_idx_0            ),
+    .bht_idx_1 (if_bht_idx_1            ),
     .tgt_0     (if_tgt_0                ),
     .tgt_1     (if_tgt_1                ),
     .wr_en     (bp_wr_en                ),
     .wr_pc     (bp_wr_pc                ),
     .wr_type   (bp_wr_type              ),
     .wr_target (bp_wr_tgt               ),
-    .wr_bht    (bp_wr_bht               )
+    .wr_bht    (bp_wr_bht               ),
+    .wr_bht_idx(bp_wr_bht_idx           ),
+    .wr_taken  (bp_wr_taken             ),
+    .wr_ghr_en (bp_wr_ghr_en            )
 );
 
 
