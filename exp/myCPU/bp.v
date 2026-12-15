@@ -17,8 +17,8 @@
 //      The pair va and va + 4 have opposite va[2] (and so opposite index[0]),
 //      hence the two lookups always go to different banks: one read per bank
 //      still returns both counters in one cycle.  The GHR is a 12-bit
-//      architectural history register, updated with the real direction when a
-//      conditional branch resolves (the caller supplies the shift enable).
+//      non-speculative history register, updated with the real direction when
+//      a conditional branch resolves.
 //
 // read : preif_va (and allow) in, prediction of preif_va / preif_va + 4 in IF,
 //        one cycle later.  va[31:12] is registered with the lookup to compare
@@ -27,16 +27,17 @@
 //        can carry them to ID and update exactly the counter that was read.
 //        Both slots are always returned: the top level drops the second one
 //        when the pair crosses the icache line.
-// write: one branch per cycle: write the BTB entry (by wr_pc) and, for a
-//        conditional branch, the BHT counter at wr_bht_idx (the saved index of
-//        the fetch, not recomputed from the current GHR).  A read of the entry
-//        written in the same cycle sees the old entry: no write -> read bypass.
-//        flush clears the BTB valid bits and the GHR; BTB/BHT contents are not
-//        reset.
+// write: one entry per cycle.  `wr_is_br` is the entry's new valid bit: a
+//        resolved branch writes valid=1 plus target/type (and, for a
+//        conditional branch, the BHT counter at wr_bht_idx and the real GHR
+//        shift); a *prediction miss on a non-branch* writes only valid=0,
+//        clearing the stale entry.  A read of the entry written in the same
+//        cycle sees the old entry: no write -> read bypass.  There is no
+//        global flush: valid is repaired entry by entry, and reset clears the
+//        valid bits / GHR but not the BTB/BHT contents.
 module bp(
     input  wire        clk,
     input  wire        reset,       // clears the valid bits and the GHR
-    input  wire        flush,       // ditto, drives it from the tlb change
 
     // read: preif va -> next cycle
     input  wire [31:0] preif_va,
@@ -49,15 +50,15 @@ module bp(
     output wire [31:0] tgt_0,       // 0: no entry
     output wire [31:0] tgt_1,       // 0: no entry
 
-    // write: one branch per cycle
+    // write: one entry per cycle
     input  wire        wr_en,
     input  wire [31:0] wr_pc,
+    input  wire        wr_is_br,    // 1: branch -> valid=1, 0: clear the entry
     input  wire        wr_type,     // 1: conditional branch
     input  wire [31:0] wr_target,
     input  wire [ 1:0] wr_bht,      // the new counter of wr_pc
     input  wire [11:0] wr_bht_idx,  // the gshare index that was read at fetch
-    input  wire        wr_taken,    // real direction of the conditional branch
-    input  wire        wr_ghr_en    // shift the GHR (conditional branch resolve)
+    input  wire        wr_taken     // real direction of the conditional branch
 );
 
 localparam TAG_W = 20;              // va[31:12]
@@ -76,6 +77,7 @@ wire [29:0] tgt_pc, tgt_pc4;
 wire [20:0] tt_pc, tt_pc4;
 wire        hit_pc, hit_pc4, wr_even, wr_odd;
 wire        bht_sel;
+wire        bht_ghr_en;
 wire        wr_bht_bank0, wr_bht_bank1;
 
 // va + 4 on the bits the two indexes need; the carry above bit 13 is dropped,
@@ -90,14 +92,16 @@ assign btb_idx_odd  = va_odd [11:3];
 assign rd_va_hi   = preif_va[31:12];
 assign rd_sel     = preif_va[2];            // which table holds preif_va
 
-// 12-bit architectural GHR.  Reset / flush clear it; a conditional branch
-// resolution shifts in its real direction.  The top level only raises
-// wr_ghr_en for a conditional branch that is not killed by the WB flush.
+// 12-bit non-speculative GHR.  Reset clears it; a conditional branch
+// resolution shifts in its real direction.  There is no flush: the top level
+// only writes BHT/GHR for a real branch resolution.
 reg [11:0] ghr;
 
+assign bht_ghr_en = wr_en & wr_type & wr_is_br;
+
 always @(posedge clk) begin
-    if (reset | flush)   ghr <= 12'b0;
-    else if (wr_ghr_en)  ghr <= {ghr[10:0], wr_taken};
+    if (reset)           ghr <= 12'b0;
+    else if (bht_ghr_en) ghr <= {ghr[10:0], wr_taken};
 end
 
 // gshare indices of the two words.  va and va + 4 have opposite bit 2, so
@@ -112,7 +116,8 @@ assign bht_sel = bht_idx_pc[0];
 assign bht_addr_bank0 = bht_sel ? bht_idx_pc4[11:1] : bht_idx_pc [11:1];
 assign bht_addr_bank1 = bht_sel ? bht_idx_pc [11:1] : bht_idx_pc4[11:1];
 
-// valid bits: plain flip-flops, set with the entry, cleared by reset / flush
+// valid bits: plain flip-flops; reset clears them, and every predictor write
+// sets the addressed entry to wr_is_br (1 = branch, 0 = not a branch)
 reg [511:0] valid_even, valid_odd;
 
 // the lookup result, one cycle later in IF.  The valid bits are read in the
@@ -127,7 +132,7 @@ reg         bht_sel_r;
 reg  [11:0] bht_idx_0_r, bht_idx_1_r;
 
 always @(posedge clk) begin
-    if (reset | flush) begin
+    if (reset) begin
         rd_va_hi_r <= 20'b0;
         rd_sel_r   <= 1'b0;
         allow_r    <= 1'b0;
@@ -153,13 +158,13 @@ assign wr_even = wr_en & ~ wr_pc[2];
 assign wr_odd  = wr_en &   wr_pc[2];
 
 always @(posedge clk) begin
-    if (reset | flush) begin
+    if (reset) begin
         valid_even <= 512'b0;
         valid_odd  <= 512'b0;
     end
     else begin
-        if (wr_even) valid_even[wr_pc[11:3]] <= 1'b1;
-        if (wr_odd ) valid_odd [wr_pc[11:3]] <= 1'b1;
+        if (wr_even) valid_even[wr_pc[11:3]] <= wr_is_br;
+        if (wr_odd ) valid_odd [wr_pc[11:3]] <= wr_is_br;
     end
 end
 
@@ -190,14 +195,15 @@ assign pred[1] = allow_r & hit_pc4 & (tt_pc4[0] ? bht_1[1] : 1'b1);
 
 // BHT write: use the saved index of the fetch, because the GHR may have
 // advanced since then.  Bank is the index LSB, address is index[11:1].
-assign wr_bht_bank0 = wr_en & wr_type & ~ wr_bht_idx[0];
-assign wr_bht_bank1 = wr_en & wr_type &   wr_bht_idx[0];
+// bht_ghr_en already requires wr_is_br: a non-branch clear does not touch BHT.
+assign wr_bht_bank0 = bht_ghr_en & ~ wr_bht_idx[0];
+assign wr_bht_bank1 = bht_ghr_en &   wr_bht_idx[0];
 
 // BTB/BHT tables
 btb_tgt u_tgt_even(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_even                   ),
+    .wea   (wr_even & wr_is_br        ),
     .addra (wr_pc[11:3]               ),
     .dina  (wr_target[31:2]           ),
     .clkb  (clk                       ),
@@ -209,7 +215,7 @@ btb_tgt u_tgt_even(
 btb_tgt u_tgt_odd(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_odd                    ),
+    .wea   (wr_odd & wr_is_br         ),
     .addra (wr_pc[11:3]               ),
     .dina  (wr_target[31:2]           ),
     .clkb  (clk                       ),
@@ -221,7 +227,7 @@ btb_tgt u_tgt_odd(
 btb_tag u_tag_even(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_even                   ),
+    .wea   (wr_even & wr_is_br        ),
     .addra (wr_pc[11:3]               ),
     .dina  ({wr_pc[31:12], wr_type}   ),
     .clkb  (clk                       ),
@@ -233,7 +239,7 @@ btb_tag u_tag_even(
 btb_tag u_tag_odd(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
-    .wea   (wr_odd                    ),
+    .wea   (wr_odd & wr_is_br         ),
     .addra (wr_pc[11:3]               ),
     .dina  ({wr_pc[31:12], wr_type}   ),
     .clkb  (clk                       ),

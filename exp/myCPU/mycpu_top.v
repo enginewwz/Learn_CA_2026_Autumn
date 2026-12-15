@@ -250,11 +250,12 @@ wire        slot1_br_ok;
 wire        id_br_cond_1, id_br_resolve_1;
 wire [ 1:0] id_bht_new_1;
 // predictor write port: one writer, slot 0 wins
-wire        bp_wr_en, bp_wr_type;
+wire        bp_wr_en, bp_wr_type, bp_wr_is_br;
 wire [31:0] bp_wr_pc, bp_wr_tgt;
 wire [ 1:0] bp_wr_bht;
 wire [11:0] bp_wr_bht_idx;
-wire        bp_wr_taken, bp_wr_ghr_en;
+wire        bp_wr_taken;
+wire        bp_wr_s0, bp_wr_s1;
 // one shared branch redirect, per-slot source flags
 wire        br_miss_id;
 wire [11:0] id_alu_op_1;
@@ -1192,12 +1193,13 @@ br u_br_1(
 // ===========================================================================
 // ID: branch predictor update
 // ---------------------------------------------------------------------------
-//   The BTB/BHT is written when the branch really resolves: the entry learns the target / type, the
-//   counter at the saved gshare index steps by the real direction, and a
-//   conditional branch shifts its real direction into the GHR.  The prediction
-//   that was made at the branch's own fetch is carried along in the ID slot; a
-//   disagreement kills the wrong-path fetch and redirects (taken -> target,
-//   not taken -> pc + 4).
+//   The BTB/BHT is written when the branch really resolves: the entry learns
+//   the target / type, the counter at the saved gshare index steps by the real
+//   direction, and a conditional branch shifts its real direction into the
+//   GHR.  A prediction miss on a non-branch writes valid=0 for that entry.
+//   The prediction that was made at the branch's own fetch is carried along in
+//   the ID slot; a disagreement kills the wrong-path fetch and redirects
+//   (taken -> target, not taken -> pc + 4).
 // ===========================================================================
 assign id_br_is_0      = inst_b | inst_bl | inst_jirl
                        | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
@@ -1213,23 +1215,31 @@ assign id_bht_new_1    = br_taken_id_1
                        ? ((bht_id_1 == 2'b11) ? 2'b11 : bht_id_1 + 2'b01)
                        : ((bht_id_1 == 2'b00) ? 2'b00 : bht_id_1 - 2'b01);
 
-// one writer per cycle: slot 0 wins
-assign bp_wr_en   = id_br_resolve_0 | id_br_resolve_1;
-assign bp_wr_pc   = id_br_resolve_0 ? pc_0[ID]       : pc_1[ID];
-assign bp_wr_type = id_br_resolve_0 ? id_br_cond_0   : id_br_cond_1;
-assign bp_wr_tgt  = id_br_resolve_0 ? br_target_id_0 : br_target_id_1;
-assign bp_wr_bht  = id_br_resolve_0 ? id_bht_new_0   : id_bht_new_1;
+// one writer per cycle: slot 0 wins.  A resolved branch writes its entry
+// (valid=1, target/type, and for a conditional branch BHT+GHR).  A prediction
+// miss on a *non-branch* writes the same index with wr_is_br=0, which only
+// clears that entry's valid bit.  This replaces the global flush: a stale BTB
+// line is repaired when the instruction behind that VA is fetched and the
+// prediction turns out to be wrong, regardless of page-table changes.
+assign bp_wr_s0    = id_br_resolve_0 | (br_miss_id_0 & ~ id_br_is_0);
+assign bp_wr_s1    = id_br_resolve_1 | (br_miss_id_1 & ~ id_is_br_1);
+assign bp_wr_en    = bp_wr_s0 | bp_wr_s1;
+assign bp_wr_is_br = bp_wr_s0 ? id_br_resolve_0 : id_br_resolve_1;
+assign bp_wr_pc    = bp_wr_s0 ? pc_0[ID]       : pc_1[ID];
+assign bp_wr_type  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_cond_0 : 1'b0)
+                              : (id_br_resolve_1 ? id_br_cond_1 : 1'b0);
+assign bp_wr_tgt   = bp_wr_s0 ? br_target_id_0 : br_target_id_1;
+assign bp_wr_bht   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
 // gshare: write the counter at the index saved when this branch was fetched.
-// The GHR shifts only for a conditional branch resolution, and never on a
-// cycle in which the WB flush kills that ID instruction.
-assign bp_wr_bht_idx = id_br_resolve_0 ? bht_idx_id_0 : bht_idx_id_1;
-assign bp_wr_taken   = id_br_resolve_0 ? br_taken_id_0 : br_taken_id_1;
-assign bp_wr_ghr_en  = bp_wr_en & bp_wr_type & ~ wb_flush;
+// BHT and GHR only update for wr_is_br=1 (real conditional branch); a
+// non-branch clear has wr_type=0, so it never touches them.  The update enable
+// is computed inside bp from wr_en & wr_type & wr_is_br.
+assign bp_wr_bht_idx = bp_wr_s0 ? bht_idx_id_0 : bht_idx_id_1;
+assign bp_wr_taken   = bp_wr_s0 ? br_taken_id_0 : br_taken_id_1;
 
 bp u_bp(
     .clk       (clk                     ),
     .reset     (reset                   ),
-    .flush     (wb_crmd_tlb_cacop       ),
     .preif_va  (nextpc                  ),
     .allow     (allow[IF]               ),
     .pred      ({if_pred_1, if_pred_0}  ),
@@ -1241,12 +1251,12 @@ bp u_bp(
     .tgt_1     (if_tgt_1                ),
     .wr_en     (bp_wr_en                ),
     .wr_pc     (bp_wr_pc                ),
+    .wr_is_br  (bp_wr_is_br             ),
     .wr_type   (bp_wr_type              ),
     .wr_target (bp_wr_tgt               ),
     .wr_bht    (bp_wr_bht               ),
     .wr_bht_idx(bp_wr_bht_idx           ),
-    .wr_taken  (bp_wr_taken             ),
-    .wr_ghr_en (bp_wr_ghr_en            )
+    .wr_taken  (bp_wr_taken             )
 );
 
 
