@@ -65,6 +65,8 @@ make -C gettrace verilator-perf   # 或 make -C gettrace iverilog-perf
 
 ## Vivado 仿真：自主选择单个性能程序（无需重建 `axi_ram`）
 
+> `soc_verify/soc_axi/rtl/xilinx_ip/` 下的 `clk_pll` / `axi_ram` / `axi_crossbar_1x2` 已替换为 exp 的 Vivado 2025.1 版本。如果本机 Vivado 版本不同，请按 Vivado 提示升级/重新生成这些 IP；`create_project.tcl` 会把 `clk_pll` 设为 core 55.556 MHz / mem+timer 111.111 MHz。
+
 在 Windows Vivado 中创建工程或刷新一次 `axi_ram`：
 
 ```tcl
