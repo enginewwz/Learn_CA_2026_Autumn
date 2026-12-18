@@ -21,18 +21,24 @@
 //      a conditional branch resolves.
 //
 // read : preif_va (and allow) in, prediction of preif_va / preif_va + 4 in IF,
-//        one cycle later.  va[31:12] is registered with the lookup to compare
-//        it against the tag coming out of the RAM.  bht_idx_0/1 are the gshare
-//        indices of the two words, registered with the counters so the caller
-//        can carry them to ID and update exactly the counter that was read.
-//        Both slots are always returned: the top level drops the second one
-//        when the pair crosses the icache line.
+//        one cycle later.  va[31:12] and va_even/va_odd are registered with the
+//        lookup.  The BTB/BHT RAMs return the entry as it was in the lookup
+//        cycle; valid bits are indexed in IF from the registered va, so the
+//        valid lookup is off the preif_va -> +4 -> mux chain.  A same-index
+//        write at the lookup edge is therefore visible to valid but not to the
+//        tag/target read; that one-cycle mismatch is accepted (a same-index
+//        redirect cannot be resolved by the predictor anyway).  bht_idx_0/1 are
+//        the gshare indices of the two words, registered with the counters so
+//        the caller can carry them to ID and update exactly the counter that
+//        was read.  Both slots are always returned: the top level drops the
+//        second one when the pair crosses the icache line.
 // write: one entry per cycle.  `wr_is_br` is the entry's new valid bit: a
 //        resolved branch writes valid=1 plus target/type (and, for a
 //        conditional branch, the BHT counter at wr_bht_idx and the real GHR
 //        shift); a *prediction miss on a non-branch* writes only valid=0,
-//        clearing the stale entry.  A read of the entry written in the same
-//        cycle sees the old entry: no write -> read bypass.  There is no
+//        clearing the stale entry.  BTB tag/target and BHT are read before the
+//        write edge (no write -> read bypass), while the IF-stage valid lookup
+//        sees the write; this same-index mismatch is accepted.  There is no
 //        global flush: valid is repaired entry by entry, and reset clears the
 //        valid bits / GHR but not the BTB/BHT contents.
 module bp(
@@ -120,39 +126,44 @@ assign bht_addr_bank1 = bht_sel ? bht_idx_pc [11:1] : bht_idx_pc4[11:1];
 // sets the addressed entry to wr_is_br (1 = branch, 0 = not a branch)
 reg [511:0] valid_even, valid_odd;
 
-// the lookup result, one cycle later in IF.  The valid bits are read in the
-// lookup cycle, like the RAM addresses, so a read of the entry written in the
-// same cycle returns the old entry as well.  The gshare indices and the BHT
-// bank select are captured for the same reason (the GHR may shift at this
-// edge when a branch resolves).
+// the lookup result, one cycle later in IF.  The tag/target/BHT RAMs still
+// return the entry as it was in the lookup cycle.  The valid bits are read in
+// IF, from the registered va_even/va_odd, so this lookup path starts at flops
+// instead of the preif_va carry/mux chain.  A write at the lookup edge can
+// therefore be seen by valid while tag/target are still old; same-index
+// redirects are an accepted corner case.
 reg  [19:0] rd_va_hi_r;
 reg         rd_sel_r, allow_r;
-reg         v_pc_r, v_pc4_r;
+reg  [ 8:0] v_index_even, v_index_odd;
 reg         bht_sel_r;
 reg  [11:0] bht_idx_0_r, bht_idx_1_r;
+wire        v_pc, v_pc4;
 
 always @(posedge clk) begin
     if (reset) begin
-        rd_va_hi_r <= 20'b0;
-        rd_sel_r   <= 1'b0;
-        allow_r    <= 1'b0;
-        v_pc_r     <= 1'b0;
-        v_pc4_r    <= 1'b0;
-        bht_sel_r  <= 1'b0;
-        bht_idx_0_r <= 12'b0;
-        bht_idx_1_r <= 12'b0;
+        rd_va_hi_r      <= 20'b0;
+        rd_sel_r        <= 1'b0;
+        allow_r         <= 1'b0;
+        v_index_even    <= 9'b0;
+        v_index_odd     <= 9'b0;
+        bht_sel_r       <= 1'b0;
+        bht_idx_0_r     <= 12'b0;
+        bht_idx_1_r     <= 12'b0;
     end
     else begin
-        rd_va_hi_r <= rd_va_hi;
-        rd_sel_r   <= rd_sel;
-        allow_r    <= allow;
-        v_pc_r     <= rd_sel ? valid_odd [btb_idx_odd]   : valid_even[btb_idx_even];
-        v_pc4_r    <= rd_sel ? valid_even[btb_idx_even]  : valid_odd [btb_idx_odd];
-        bht_sel_r  <= bht_sel;
-        bht_idx_0_r <= bht_idx_pc;
-        bht_idx_1_r <= bht_idx_pc4;
+        rd_va_hi_r      <= rd_va_hi;
+        rd_sel_r        <= rd_sel;
+        allow_r         <= allow;
+        v_index_even    <= va_even[11:3];
+        v_index_odd     <= va_odd[11:3];
+        bht_sel_r       <= bht_sel;
+        bht_idx_0_r     <= bht_idx_pc;
+        bht_idx_1_r     <= bht_idx_pc4;
     end
 end
+
+assign v_pc  = rd_sel_r ? valid_odd [v_index_odd]  : valid_even[v_index_even];
+assign v_pc4 = rd_sel_r ? valid_even[v_index_even] : valid_odd [v_index_odd];
 
 assign wr_even = wr_en & ~ wr_pc[2];
 assign wr_odd  = wr_en &   wr_pc[2];
@@ -174,8 +185,8 @@ assign tgt_pc4  = rd_sel_r ? tgt_even : tgt_odd;
 assign tt_pc    = rd_sel_r ? tt_odd   : tt_even;
 assign tt_pc4   = rd_sel_r ? tt_even  : tt_odd;
 
-assign hit_pc  = v_pc_r  & (tt_pc [TT_W-1:1] == rd_va_hi_r);
-assign hit_pc4 = v_pc4_r & (tt_pc4[TT_W-1:1] == rd_va_hi_r);
+assign hit_pc  = v_pc  & (tt_pc [TT_W-1:1] == rd_va_hi_r);
+assign hit_pc4 = v_pc4 & (tt_pc4[TT_W-1:1] == rd_va_hi_r);
 
 // the target is the entry's field, hit / allow are not gated into it: the
 // caller only uses it when pred says taken (and pred is allow gated)
