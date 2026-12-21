@@ -79,7 +79,7 @@ if {[llength $ClkPll]} {
 #
 # bp.v (branch predictor) adds three more pseudo dual port RAMs, same contract:
 #   btb_tgt  : 512 x 30  (BTB target va[31:2])
-#   btb_tag  : 512 x 21  (BTB {va[31:12], type})
+#   btb_tag  : 512 x 22  (BTB {va[31:12], type[1:0]})
 #   bht      : 2048 x  2 (BHT 2bit counter, one table per pc[2])
 proc make_cache_ram {name width depth mode ports} {
     global ScriptDir
@@ -128,7 +128,7 @@ make_cache_ram tagvd64   22  64 NO_CHANGE   sp
 make_cache_ram data_ram  32 256 NO_CHANGE   sdp
 make_cache_ram tagvd     22 256 NO_CHANGE   sdp
 make_cache_ram btb_tgt   30 512 NO_CHANGE   sdp
-make_cache_ram btb_tag   21 512 NO_CHANGE   sdp
+make_cache_ram btb_tag   22 512 NO_CHANGE   sdp
 make_cache_ram bht        2 2048 NO_CHANGE  sdp
 
 # Fail loudly if any IP did not make it into the project, instead of letting

@@ -32,12 +32,6 @@ module tlb
     output wire                      s1_d,
     output wire                      s1_v,
 
-    // search port 2 (TLBSRCH: TLBEHI + ASID, index only)
-    input  wire [              18:0] s2_vppn,
-    input  wire [               9:0] s2_asid,
-    output wire                      s2_found,
-    output wire [$clog2(TLBNUM)-1:0] s2_index,
-
     // invtlb opcode (keys come in on the write port: w_asid, w_vppn)
     input  wire                      invtlb_valid,
     input  wire [               4:0] invtlb_op,
@@ -96,26 +90,25 @@ reg  [       1:0] tlb_mat1     [TLBNUM-1:0];
 reg               tlb_d1       [TLBNUM-1:0];
 reg               tlb_v1       [TLBNUM-1:0];
 
-wire [TLBNUM-1:0] s0_hit, s1_hit, s2_hit;
+wire [TLBNUM-1:0] s0_hit, s1_hit;
 wire [TLBNUM-1:0] inv_asid_match, inv_va_match, inv_clear;
 
 // Search: a 4 level 2:1 mux tournament (16 -> 8 -> 4 -> 2 -> 1) instead of a 16
 // deep priority chain.  Inside a pair the lower entry wins, so the winner is
 // still the first matching entry.  s0/s1 carry the winner's flags (index, ps4MB,
 // plv, mat, d, v) so the exception check does not sit behind a 16:1 mux, while
-// the ppn keeps the plain [index] read; s2 only needs the index.
+// the ppn keeps the plain [index] read.
 localparam SW = 4 + 1 + 2 + 2 + 1 + 1;           // index, ps4MB, plv, mat, d, v
 wire [SW-1:0] sw0 [0:TLBNUM-1];
 wire [SW-1:0] sw1 [0:TLBNUM-1];
 
-wire [ 7:0] s0_h1, s1_h1, s2_h1;
-wire [ 3:0] s0_h2, s1_h2, s2_h2;
-wire [ 1:0] s0_h3, s1_h3, s2_h3;
+wire [ 7:0] s0_h1, s1_h1;
+wire [ 3:0] s0_h2, s1_h2;
+wire [ 1:0] s0_h3, s1_h3;
 wire [SW-1:0] s0_d1 [0:7], s1_d1 [0:7];
 wire [SW-1:0] s0_d2 [0:3], s1_d2 [0:3];
 wire [SW-1:0] s0_d3 [0:1], s1_d3 [0:1];
 wire [SW-1:0] s0_d4,       s1_d4;
-wire [ 3:0] s2_ix1 [0:7], s2_ix2 [0:3], s2_ix3 [0:1], s2_ix4;
 
 wire inv_all, inv_g1, inv_g0, inv_asid, inv_va, inv_gva;
 wire w_ps4mb;
@@ -138,10 +131,6 @@ generate
         assign s1_hit [i] = tlb_e[i]    & (tlb_g[i] | tlb_asid[i] == s1_asid)
                                         & (tlb_vppn[i][18:9] == s1_vppn[18:9])
                                         & (tlb_ps4MB[i] | (tlb_vppn[i][8:0] == s1_vppn[8:0]));
-
-        assign s2_hit [i] = tlb_e[i]    & (tlb_g[i] | tlb_asid[i] == s2_asid)
-                                        & (tlb_vppn[i][18:9] == s2_vppn[18:9])
-                                        & (tlb_ps4MB[i] | (tlb_vppn[i][8:0] == s2_vppn[8:0]));
 
         // page pick: ps4MB comes from the entry, the page bit from the searched
         // VA, so this mux runs in parallel with the compare
@@ -179,38 +168,30 @@ endgenerate
 
 assign s0_found = |s0_hit;
 assign s1_found = |s1_hit;
-assign s2_found = |s2_hit;
 
 generate
     for (j = 0; j < 8; j = j + 1) begin : ix1
         assign s0_h1[j]  = s0_hit[2*j] | s0_hit[2*j+1];
         assign s1_h1[j]  = s1_hit[2*j] | s1_hit[2*j+1];
-        assign s2_h1[j]  = s2_hit[2*j] | s2_hit[2*j+1];
         assign s0_d1[j]  = s0_hit[2*j] ? sw0[2*j] : sw0[2*j+1];
         assign s1_d1[j]  = s1_hit[2*j] ? sw1[2*j] : sw1[2*j+1];
-        assign s2_ix1[j] = s2_hit[2*j] ? 2 * j : 2 * j + 1;
     end
     for (j = 0; j < 4; j = j + 1) begin : ix2
         assign s0_h2[j]  = s0_h1[2*j] | s0_h1[2*j+1];
         assign s1_h2[j]  = s1_h1[2*j] | s1_h1[2*j+1];
-        assign s2_h2[j]  = s2_h1[2*j] | s2_h1[2*j+1];
         assign s0_d2[j]  = s0_h1[2*j] ? s0_d1[2*j] : s0_d1[2*j+1];
         assign s1_d2[j]  = s1_h1[2*j] ? s1_d1[2*j] : s1_d1[2*j+1];
-        assign s2_ix2[j] = s2_h1[2*j] ? s2_ix1[2*j] : s2_ix1[2*j+1];
     end
     for (j = 0; j < 2; j = j + 1) begin : ix3
         assign s0_h3[j]  = s0_h2[2*j] | s0_h2[2*j+1];
         assign s1_h3[j]  = s1_h2[2*j] | s1_h2[2*j+1];
-        assign s2_h3[j]  = s2_h2[2*j] | s2_h2[2*j+1];
         assign s0_d3[j]  = s0_h2[2*j] ? s0_d2[2*j] : s0_d2[2*j+1];
         assign s1_d3[j]  = s1_h2[2*j] ? s1_d2[2*j] : s1_d2[2*j+1];
-        assign s2_ix3[j] = s2_h2[2*j] ? s2_ix2[2*j] : s2_ix2[2*j+1];
     end
 endgenerate
 
 assign s0_d4 = s0_h3[0] ? s0_d3[0] : s0_d3[1];
 assign s1_d4 = s1_h3[0] ? s1_d3[0] : s1_d3[1];
-assign s2_ix4 = s2_h3[0] ? s2_ix3[0] : s2_ix3[1];
 
 wire [ 3:0] s0_idx, s1_idx;
 wire        s0_ps4, s1_ps4;
@@ -225,11 +206,9 @@ assign {s1_idx, s1_ps4, s1_lvw, s1_mtw, s1_dtw, s1_vdw} = s1_d4;
 // gates the address mux, so it should not wait for the tree root
 assign s0_found = | s0_hit;
 assign s1_found = | s1_hit;
-assign s2_found = | s2_hit;
 
 assign s0_index = s0_idx;
 assign s1_index = s1_idx;
-assign s2_index = s2_ix4;
 
 // va[21] for a 4MB entry is already inside vppn (bit 8); va[12] comes in on its own port
 assign s0_dual_page_sel = s0_ps4 ? s0_vppn[8] : s0_va_bit12;
