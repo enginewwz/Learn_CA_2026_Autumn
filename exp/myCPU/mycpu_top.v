@@ -131,6 +131,12 @@ localparam TLB_WR   = 2;
 localparam TLB_FILL = 3;
 localparam TLB_INV  = 4;
 
+// branch predictor BTB type field
+localparam [1:0] BP_UNC  = 2'b00;
+localparam [1:0] BP_COND = 2'b01;
+localparam [1:0] BP_CALL = 2'b10;
+localparam [1:0] BP_RET  = 2'b11;
+
 // declarations
 
 // mmu: the fetch / memory-access stage controller.
@@ -187,6 +193,8 @@ wire        if_pair;                // this fetch really returns two words
 wire [31:0] if_pred_nextpc;         // fetch address the prediction asks for
 // resolved branch (slot 0) vs the prediction: redirect + kill if they differ
 wire        id_br_is_0, id_br_cond_0, id_br_resolve_0;
+wire        id_br_call_0, id_br_ret_0;
+wire [ 1:0] id_br_type_0, id_br_type_1;
 wire [ 1:0] id_bht_new_0;
 
 // ID queue
@@ -249,9 +257,11 @@ wire [31:0] br_redir_pc_id_1;
 wire        slot1_br_ok;
 // slot-1 branch update (resolved in ID, predictor written in the resolution cycle)
 wire        id_br_cond_1, id_br_resolve_1;
+wire        id_br_call_1, id_br_ret_1;
 wire [ 1:0] id_bht_new_1;
 // predictor write port: one writer, slot 0 wins
-wire        bp_wr_en, bp_wr_type, bp_wr_is_br;
+wire        bp_wr_en, bp_wr_is_br;
+wire [ 1:0] bp_wr_type;
 wire [31:0] bp_wr_pc, bp_wr_tgt;
 wire [ 1:0] bp_wr_bht;
 wire [11:0] bp_wr_bht_idx;
@@ -1097,7 +1107,9 @@ id_alu_mul_decoder u_decoder_slot1(
     .src2_used   (id_src2_used_1  ),
     .src1_is_pc  (id_src1_is_pc_1 ),
     .src2_is_imm (id_src2_is_imm_1),
-    .imm         (id_imm_1        )
+    .imm         (id_imm_1        ),
+    .is_call     (id_br_call_1    ),
+    .is_ret      (id_br_ret_1     )
 );
 
 // ===========================================================================
@@ -1223,6 +1235,16 @@ assign id_bht_new_1    = br_taken_id_1
                        ? ((bht_id_1 == 2'b11) ? 2'b11 : bht_id_1 + 2'b01)
                        : ((bht_id_1 == 2'b00) ? 2'b00 : bht_id_1 - 2'b01);
 
+// function call / return classification for the BTB type field
+assign id_br_call_0 = inst_bl | (inst_jirl & (rd != 5'd0));
+assign id_br_ret_0  = inst_jirl & (rd == 5'd0) & (rj == 5'd1) & (i16 == 16'd0);
+assign id_br_type_0 = id_br_call_0 ? BP_CALL :
+                      id_br_ret_0  ? BP_RET  :
+                      id_br_cond_0 ? BP_COND : BP_UNC;
+assign id_br_type_1 = id_br_call_1 ? BP_CALL :
+                      id_br_ret_1  ? BP_RET  :
+                      id_br_cond_1 ? BP_COND : BP_UNC;
+
 // one writer per cycle: slot 0 wins.  A resolved branch writes its entry
 // (valid=1, target/type, and for a conditional branch BHT+GHR).  A prediction
 // miss on a *non-branch* writes the same index with wr_is_br=0, which only
@@ -1234,8 +1256,8 @@ assign bp_wr_s1    = id_br_resolve_1 | (br_miss_id_1 & ~ id_is_br_1);
 assign bp_wr_en    = bp_wr_s0 | bp_wr_s1;
 assign bp_wr_is_br = bp_wr_s0 ? id_br_resolve_0 : id_br_resolve_1;
 assign bp_wr_pc    = bp_wr_s0 ? pc_0[ID]       : pc_1[ID];
-assign bp_wr_type  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_cond_0 : 1'b0)
-                              : (id_br_resolve_1 ? id_br_cond_1 : 1'b0);
+assign bp_wr_type  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_type_0 : BP_UNC)
+                              : (id_br_resolve_1 ? id_br_type_1 : BP_UNC);
 assign bp_wr_tgt   = bp_wr_s0 ? br_target_id_0 : br_target_id_1;
 assign bp_wr_bht   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
 // gshare: write the counter at the index saved when this branch was fetched.

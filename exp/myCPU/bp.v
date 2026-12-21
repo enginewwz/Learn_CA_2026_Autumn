@@ -4,11 +4,13 @@
 // BTB: 2 x 512 entries, split odd/even by va[2] (the two words of an 8B block)
 //      so the pair (va, va + 4) comes out of the two tables in one cycle.
 //      Entry: 30bit target va[31:2] in one pseudo dual port IP,
-//             {va[31:12], type} in a second one, valid in flip-flops.
+//             {va[31:12], type[1:0]} in a second one, valid in flip-flops.
 //      Even table reads the even-aligned word of the pair, odd table the odd
 //      one: va + 4 is formed first (its index wraps = self loop, no crossing
 //      case here; the top level gates the second slot with its own valid).
-//      index = va[11:3], tag = va[31:12], type = 1 for a conditional branch.
+//      index = va[11:3], tag = va[31:12], type = 00 unconditional,
+//      01 conditional, 10 call, 11 return.  A return's predicted target comes
+//      from the return-address stack (RAS) instead of the BTB target.
 //
 // BHT / gshare: 4096 x 2bit counters, split into 2 x 2048 x 2bit banks:
 //      gshare index = ghr[11:0] ^ va[13:2]   (12 bits)
@@ -40,10 +42,11 @@
 //        write edge (no write -> read bypass), while the IF-stage valid lookup
 //        sees the write; this same-index mismatch is accepted.  There is no
 //        global flush: valid is repaired entry by entry, and reset clears the
-//        valid bits / GHR but not the BTB/BHT contents.
+//        valid bits / GHR / RAS but not the BTB/BHT contents.  A call or
+//        return also updates the 8-entry RAS (push pc+4 / pop) at resolution.
 module bp(
     input  wire        clk,
-    input  wire        reset,       // clears the valid bits and the GHR
+    input  wire        reset,       // clears the valid bits, GHR and RAS
 
     // read: preif va -> next cycle
     input  wire [31:0] preif_va,
@@ -60,7 +63,7 @@ module bp(
     input  wire        wr_en,
     input  wire [31:0] wr_pc,
     input  wire        wr_is_br,    // 1: branch -> valid=1, 0: clear the entry
-    input  wire        wr_type,     // 1: conditional branch
+    input  wire [ 1:0] wr_type,     // 00 uncond, 01 cond, 10 call, 11 return
     input  wire [31:0] wr_target,
     input  wire [ 1:0] wr_bht,      // the new counter of wr_pc
     input  wire [11:0] wr_bht_idx,  // the gshare index that was read at fetch
@@ -68,7 +71,12 @@ module bp(
 );
 
 localparam TAG_W = 20;              // va[31:12]
-localparam TT_W  = TAG_W + 1;       // {va[31:12], type}
+localparam TT_W  = TAG_W + 2;       // {va[31:12], type[1:0]}
+localparam [1:0] TYPE_UNC  = 2'b00;
+localparam [1:0] TYPE_COND = 2'b01;
+localparam [1:0] TYPE_CALL = 2'b10;
+localparam [1:0] TYPE_RET  = 2'b11;
+localparam RAS_DEPTH = 8;
 
 wire [ 8:0] btb_idx_even, btb_idx_odd;
 wire [10:0] bht_addr_bank0, bht_addr_bank1;
@@ -77,10 +85,10 @@ wire [13:0] va_4, va_even, va_odd;
 wire [19:0] rd_va_hi;
 wire        rd_sel;
 wire [29:0] tgt_even, tgt_odd;      // read port outputs
-wire [20:0] tt_even, tt_odd;
+wire [21:0] tt_even, tt_odd;
 wire [ 1:0] bht_bank0, bht_bank1;
 wire [29:0] tgt_pc, tgt_pc4;
-wire [20:0] tt_pc, tt_pc4;
+wire [21:0] tt_pc, tt_pc4;
 wire        hit_pc, hit_pc4, wr_even, wr_odd;
 wire        bht_sel;
 wire        bht_ghr_en;
@@ -103,7 +111,7 @@ assign rd_sel     = preif_va[2];            // which table holds preif_va
 // only writes BHT/GHR for a real branch resolution.
 reg [11:0] ghr;
 
-assign bht_ghr_en = wr_en & wr_type & wr_is_br;
+assign bht_ghr_en = wr_en & wr_is_br & (wr_type == TYPE_COND);
 
 always @(posedge clk) begin
     if (reset)           ghr <= 12'b0;
@@ -185,13 +193,47 @@ assign tgt_pc4  = rd_sel_r ? tgt_even : tgt_odd;
 assign tt_pc    = rd_sel_r ? tt_odd   : tt_even;
 assign tt_pc4   = rd_sel_r ? tt_even  : tt_odd;
 
-assign hit_pc  = v_pc  & (tt_pc [TT_W-1:1] == rd_va_hi_r);
-assign hit_pc4 = v_pc4 & (tt_pc4[TT_W-1:1] == rd_va_hi_r);
+assign hit_pc  = v_pc  & (tt_pc [TT_W-1:2] == rd_va_hi_r);
+assign hit_pc4 = v_pc4 & (tt_pc4[TT_W-1:2] == rd_va_hi_r);
+
+// return-address stack (RAS), 8 entries.  Push/pop is non-speculative and
+// happens when a call/return resolves (the same write port as the BTB).  A
+// push when full overwrites the oldest entry (circular stack); a pop when
+// empty is ignored.  Fetch reads the top without popping.
+reg [29:0] ras [0:RAS_DEPTH-1];
+reg [ 2:0] ras_sp;
+reg [ 3:0] ras_count;
+wire        ras_push = wr_en & wr_is_br & (wr_type == TYPE_CALL);
+wire        ras_pop  = wr_en & wr_is_br & (wr_type == TYPE_RET);
+wire [29:0] ras_top  = ras[ras_sp - 3'd1];
+wire        ras_valid = (ras_count != 4'd0);
+
+always @(posedge clk) begin
+    if (reset) begin
+        ras_sp    <= 3'b0;
+        ras_count <= 4'b0;
+    end
+    else if (ras_push) begin
+        ras[ras_sp] <= wr_pc[31:2] + 30'd1;     // return address = pc + 4
+        ras_sp      <= ras_sp + 3'd1;
+        if (ras_count != 4'd8) ras_count <= ras_count + 4'd1;
+    end
+    else if (ras_pop) begin
+        if (ras_valid) begin
+            ras_sp    <= ras_sp - 3'd1;
+            ras_count <= ras_count - 4'd1;
+        end
+    end
+end
 
 // the target is the entry's field, hit / allow are not gated into it: the
-// caller only uses it when pred says taken (and pred is allow gated)
-assign tgt_0 = {tgt_pc,  2'b00};
-assign tgt_1 = {tgt_pc4, 2'b00};
+// caller only uses it when pred says taken (and pred is allow gated).  A
+// return entry uses the RAS top; if the RAS is empty it falls back to the
+// last target stored in the BTB.
+assign tgt_0 = ((tt_pc [1:0] == TYPE_RET) & ras_valid) ? {ras_top, 2'b00}
+                                                        : {tgt_pc,  2'b00};
+assign tgt_1 = ((tt_pc4[1:0] == TYPE_RET) & ras_valid) ? {ras_top, 2'b00}
+                                                        : {tgt_pc4, 2'b00};
 assign bht_0 = allow_r ? (bht_sel_r ? bht_bank1 : bht_bank0) : 2'b0;
 assign bht_1 = allow_r ? (bht_sel_r ? bht_bank0 : bht_bank1) : 2'b0;
 // The indices are metadata, not a prediction: keep them even when allow
@@ -200,9 +242,10 @@ assign bht_1 = allow_r ? (bht_sel_r ? bht_bank0 : bht_bank1) : 2'b0;
 assign bht_idx_0 = bht_idx_0_r;
 assign bht_idx_1 = bht_idx_1_r;
 
-// conditional branch: the counter MSB is the direction, unconditional: taken
-assign pred[0] = allow_r & hit_pc  & (tt_pc [0] ? bht_0[1] : 1'b1);
-assign pred[1] = allow_r & hit_pc4 & (tt_pc4[0] ? bht_1[1] : 1'b1);
+// conditional branch: the counter MSB is the direction; unconditional,
+// call and return are always taken
+assign pred[0] = allow_r & hit_pc  & ((tt_pc [1:0] == TYPE_COND) ? bht_0[1] : 1'b1);
+assign pred[1] = allow_r & hit_pc4 & ((tt_pc4[1:0] == TYPE_COND) ? bht_1[1] : 1'b1);
 
 // BHT write: use the saved index of the fetch, because the GHR may have
 // advanced since then.  Bank is the index LSB, address is index[11:1].

@@ -21,7 +21,9 @@ module id_alu_mul_decoder(
     output wire        src1_is_pc,
     output wire        src2_is_imm,
     output wire [31:0] imm,
-    output wire        gr_we         // b / bcc write nothing, alu / mul / link do
+    output wire        gr_we,        // b / bcc write nothing, alu / mul / link do
+    output wire        is_call,      // bl, or jirl with a non-zero rd
+    output wire        is_ret        // jirl rd=0, rj=1, offs=0
 );
 
 // md_op bit positions (same as the top / mul)
@@ -120,6 +122,11 @@ wire [25:0] i26;
 wire [15:0] i16;
 assign i26 = {inst[9:0], inst[25:10]};
 assign i16 = inst[25:10];
+
+assign is_call = inst_bl   | (inst_jirl & (inst[4:0] != 5'd0));
+assign is_ret  = inst_jirl & (inst[ 4:0] == 5'd0)
+                            & (inst[ 9:5] == 5'd1)
+                            & (i16        == 16'd0);
 assign br_offs = (inst_b | inst_bl) ? {{ 4{i26[25]}}, i26[25:0], 2'b0}
                                     : {{14{i16[15]}}, i16[15:0], 2'b0};
 
