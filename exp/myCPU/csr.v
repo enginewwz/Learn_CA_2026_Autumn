@@ -3,7 +3,8 @@
 //
 // one asynchronous read port and one clocked write port.
 //
-// both the read and the write happen in the same pipeline point (WB)
+// the read port is addressed in MEM (the result is registered before WB);
+// the write port still commits in WB
 //
 // The storage is *field* based, not word based, because the fields do not
 // share a management style; the read port composes the word from the current

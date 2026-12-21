@@ -102,6 +102,7 @@ localparam CSR_RDCNTVH       = 5;
 localparam CSR_RDCNTID       = 6;
 localparam CSR_WB            = 7;
 localparam CSR_PRIV          = 8;
+localparam CSR_SER           = 9;   // CSR-class instruction: serialize the next issue until WB
 
 // excp_cause bit positions
 localparam EXCP_SYS          = 0;
@@ -174,7 +175,7 @@ wire [31:0] br_redir_pc_id_0;
 wire        pc_redirect;
 reg         pc_redirected;
 reg  [31:0] redirected_pc_reg;
-wire        sel_era, sel_eentry, sel_wb_seq, sel_br, sel_cur_br, sel_seq;
+wire        sel_wb_redir, sel_br, sel_cur_br, sel_seq;
 
 // branch predictor: the address that enters IF is looked up one cycle early, so
 // its prediction / counters / targets arrive together with the fetch in IF
@@ -225,7 +226,7 @@ wire        id_mem_we_0, id_mem_en_0, id_mem_zext_0, id_gr_we_0;
 wire [ 2:0] id_mem_size_0;
 wire [ 4:0] id_dest_0, id_tlb_op_0, id_invtlb_op_0, id_cacop_code_0;
 wire [13:0] id_csr_num_0;
-wire [ 8:0] id_csr_ctl_0;
+wire [ 9:0] id_csr_ctl_0;
 wire [12:0] id_excp_decode_0, id_excp_cause_0;
 wire        id_src1_is_pc_0, id_src2_is_imm_0, id_csr_mask_ones_0;
 wire [ 4:0] id_rf_raddr1_0, id_rf_raddr2_0;
@@ -281,7 +282,7 @@ reg  [ 4:0] dest_1 [WB:MEM] /* verilator split_var */;
 reg         gr_we_0 [WB:MEM] /* verilator split_var */;
 reg         gr_we_1 [WB:MEM] /* verilator split_var */;
 reg  [13:0] csr_num_0 [WB:MEM] /* verilator split_var */;
-reg  [ 8:0] csr_ctl_0 [WB:MEM] /* verilator split_var */;
+reg  [ 9:0] csr_ctl_0 [WB:MEM] /* verilator split_var */;
 reg  [ 4:0] tlb_op_0 [WB:MEM] /* verilator split_var */;
 reg  [ 4:0] invtlb_op_0 [WB:MEM] /* verilator split_var */;
 reg  [31:0] csr_wdata_0 [WB:MEM] /* verilator split_var */;
@@ -290,7 +291,7 @@ reg  [12:0] excp_cause_0 [WB:MEM] /* verilator split_var */;
 
 // ID -> MEM combinational
 wire        premem_ale_0, premem_int_take, premem_excp_0;
-wire [ 8:0] premem_csr_ctl_0;
+wire [ 9:0] premem_csr_ctl_0;
 wire [12:0] premem_excp_cause_0;
 
 // MEM
@@ -300,12 +301,13 @@ wire [ 7:0] ld_byte;
 wire [15:0] ld_half;
 wire [31:0] ld_byte_ext, ld_half_ext, mem_result;
 wire        mem_excp_0, mem_ipe_0;
-wire [ 8:0] mem_csr_ctl_v;
+wire [ 9:0] mem_csr_ctl_v;
 wire [12:0] mem_excp_cause_0;
 wire        mem_tlb, mem_cacop, mem_cacop_ic;
 wire [ 4:0] mem_cacop_code;
 wire        mem_tlb_chk, mem_map_wr, mem_crmd_tlb_cacop;
 wire [12:0] mem_tlb_cause;
+wire [31:0] mem_redirect_tgt;
 
 // WB
 wire [31:0] result_mem_0, result_mem_1;
@@ -317,7 +319,7 @@ reg         wb_excp_ertn, wb_excp, wb_ertn, wb_crmd_tlb_cacop;
 reg  [31:0] wb_excp_badv;
 wire [ 5:0] excp_ecode;
 wire        excp_badv_en, excp_tlb;
-wire [31:0] excp_entry;
+reg  [31:0] wb_redirect_tgt;
 
 // div / mul
 wire [31:0] mul_result_0, mul_result_1;
@@ -342,7 +344,7 @@ wire        id_fw1_sel_id_slot0_1, id_fw2_sel_id_slot0_1;
 wire        id_fw1_sel_mem_slot1_1, id_fw1_sel_mem_slot0_1, id_fw2_sel_mem_slot1_1, id_fw2_sel_mem_slot0_1;
 wire        id_fw1_sel_rf_1, id_fw2_sel_rf_1;
 wire [31:0] id_rf_rdata1_0, id_rf_rdata2_0, id_rf_rdata1_1, id_rf_rdata2_1;
-reg         csr_wb_flying;
+reg         csr_ser_busy;   // a CSR-class instruction is in MEM/WB
 
 // branch
 wire [ 6:0] id_br_op_0;
@@ -352,6 +354,8 @@ reg         id_br_sent_0;
 
 // CSR file
 wire [31:0] csr_rdata, eentry_o, era_o;
+wire [31:0] csr_rdata_mem;
+reg  [31:0] csr_rdata_wb;
 wire [63:0] timer_o;
 wire        csr_we, int_o;
 wire [13:0] csr_raddr, csr_waddr;
@@ -365,10 +369,12 @@ wire [31:0] if_dmw_pa, mem_dmw_pa;
 wire        dmw0_hit_if, dmw1_hit_if, dmw0_hit_mem, dmw1_hit_mem;
 wire [31:0] dmw0_o, dmw1_o;
 wire [ 1:0] if_mat, mem_mat, tlb_s0_mat, tlb_s1_mat;
-wire        tlb_s0_found, tlb_s1_found, tlb_s2_found;
+wire        tlb_s0_found, tlb_s1_found;
+wire [ 3:0] tlb_s1_index;
+reg         tlb_srch_found_wb;
+reg  [ 3:0] tlb_srch_index_wb;
 wire [19:0] tlb_s0_ppn, tlb_s1_ppn;
 wire [ 5:0] tlb_s0_ps, tlb_s1_ps;
-wire [ 3:0] tlb_s2_index;
 wire        tlb_s0_v, tlb_s1_v, tlb_s1_d;
 wire [ 1:0] tlb_s0_plv, tlb_s1_plv;
 wire        tlb_s0_va_bit12, tlb_s1_va_bit12;
@@ -504,7 +510,7 @@ assign cur_valid_2 = valid_2 & ~ flush_slot_2;
 //   IF  : the fetch has not come back / the ID queue cannot take a whole pair
 //   ID/MEM : only slot 0 can hold the pipeline
 assign stall[IF]  = if_pending | ~ id_room;
-assign stall[ID]  = cur_valid_0[ID] & id_fw_pending_0;
+assign stall[ID]  = cur_valid_0[ID] & (id_fw_pending_0 | csr_ser_busy);
 assign div_stall   = cur_div_pos_0 & (div_busy | ~ div_started);
 assign stall[MEM] = mem_pending | div_stall;
 assign stall[WB]  = 1'b0;
@@ -518,8 +524,9 @@ assign allow[IF]  = ~ stall[IF]  & allow[ID];
 // ---- issue = dequeue from the ID queue ------------------------------------
 // Slot 0 leaves ID when neither ID (its operands) nor MEM blocks; slot 1 also
 // needs its own qualification.
-assign id_issue_0 = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ stall[MEM];
-assign id_issue_1 = cur_valid_1[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & id_issue_1_ok;
+assign id_issue_0 = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & ~ csr_ser_busy;
+assign id_issue_1 = cur_valid_1[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & id_issue_1_ok
+                  & ~ csr_ser_busy;
 
 // ---- next_valid -----------------------------------------------------------
 // The source of the ID bit is the ID queue fill (id_next_valid_k) instead of
@@ -572,16 +579,12 @@ assign seq_pc = pc_0[IF] + (if_fetch_single ? 32'h4 : 32'h8);
 assign if_pred_nextpc = if_pred_0            ? if_tgt_0 :
                         (if_pair & if_pred_1) ? if_tgt_1 : seq_pc;
 
-assign sel_era      = wb_ertn;
-assign sel_eentry   = wb_excp;
-assign sel_wb_seq   = ~ wb_excp_ertn & wb_crmd_tlb_cacop;
-assign sel_br       = ~ wb_excp_ertn & ~ wb_crmd_tlb_cacop & pc_redirected;
-assign sel_cur_br   = ~ wb_excp_ertn & ~ wb_crmd_tlb_cacop & ~ pc_redirected & br_pend;
-assign sel_seq      = ~ (wb_excp_ertn | wb_crmd_tlb_cacop | pc_redirected | br_pend);
+assign sel_wb_redir = wb_excp_ertn | wb_crmd_tlb_cacop;
+assign sel_br       = ~ sel_wb_redir & pc_redirected;
+assign sel_cur_br   = ~ sel_wb_redir & ~ pc_redirected & br_pend;
+assign sel_seq      = ~ (sel_wb_redir | pc_redirected | br_pend);
 
-assign nextpc       = ({32{sel_era    }} & era_o                ) |
-                      ({32{sel_eentry }} & excp_entry           ) |
-                      ({32{sel_wb_seq }} & (pc_0[WB] + 32'h4)   ) |
+assign nextpc       = ({32{sel_wb_redir}} & wb_redirect_tgt      ) |
                       ({32{sel_br     }} & redirected_pc_reg    ) |
                       ({32{sel_cur_br }} & br_pend_tgt          ) |
                       ({32{sel_seq    }} & if_pred_nextpc       );
@@ -1104,6 +1107,9 @@ id_alu_mul_decoder u_decoder_slot1(
 // a CSR-class instruction is never executed in parallel with anything else
 assign id_csr_block_0 = inst_csr_any | inst_ertn | inst_idle | inst_tlb_any | inst_cacop_0
                       | inst_rdcntvl_w | inst_rdcntvh_w | inst_rdcntid;
+// every CSR-class instruction serializes the instruction behind it until its
+// WB cycle is done (the CSR read itself now happens in MEM)
+assign id_csr_ctl_0[CSR_SER] = id_csr_block_0;
 
 // A slot-1 branch may only issue when slot 0 is not a branch and does not
 // carry a predicted-taken mark; everything else in slot 1 still co-issues.
@@ -1126,7 +1132,8 @@ assign id_issue_1_ok = DUAL_EN
 assign id_br_op_0    = {inst_jirl | inst_b | inst_bl, inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
 assign id_br_base_0  = inst_jirl ? id_fw1_data_0 : pc_0[ID];
 assign id_br_offs_0  = (inst_b | inst_bl) ? br_offs_i26 : br_offs_i16;
-assign id_br_valid_0   = valid_0[ID] & ~ id_br_sent_0 & ~ id_fw_pending_0 & ~ br_pend;   // raw valid: no flush loop
+assign id_br_valid_0   = valid_0[ID] & ~ id_br_sent_0 & ~ id_fw_pending_0 & ~ br_pend
+                       & ~ csr_ser_busy;   // raw valid: no flush loop
 
 // "already resolved" flag of the instruction in slot 0.  It follows the
 // instruction through the compacting shift:
@@ -1149,7 +1156,8 @@ end
 // wrong-path fetch is killed as soon as possible; br_pend_took/br_pend_shift
 // keep the redirect from eating a branch that is still sitting in ID.
 assign id_br_base_1  = id_br_base_is_rj_1 ? id_fw1_data_1 : pc_1[ID];
-assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok & ~ br_pend;
+assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok
+                     & ~ br_pend & ~ csr_ser_busy;
 
 // "already resolved" flag of the instruction in slot 1: cleared whenever its
 // lane gets new content (slot 1 <- slot 2 / bubble / fetch), otherwise set by a
@@ -1266,18 +1274,21 @@ bp u_bp(
 // fw_valid_mem_*: this MEM slot holds a result that is ready to be handed to
 // ID.  Only a plain ALU result qualifies: a load needs its data, mul/div
 // results are only selected at the MEM/WB edge, and a CSR write goes through
-// the dedicated RF port (ID waits for it via csr_wb_flying).
+// the dedicated RF port (the CSR instruction serializes issue).
 assign fw_valid_mem_0 = ~ mem_en_0 & ~ csr_ctl_0[MEM][CSR_WB] & ~ mul_pos_0 & ~ div_pos_0;
 assign fw_data_mem_0  = alu_result_mem_0;
 assign fw_valid_mem_1 = ~ mul_pos_1;            // slot 1 is alu or mul, nothing else
 assign fw_data_mem_1  = alu_result_mem_1;
 
-// CSR-writes-RF dependency: a csrrd/csrwr/... writes the RF through the CSR
-// data port at WB with no read bypass, so ID waits until the write has landed.
+// CSR serialization state: set when the CSR instruction enters MEM, cleared
+// when it leaves WB (or is flushed out of MEM).  Issue looks at this register
+// directly, so the next instruction -- CSR or not -- only issues after the
+// CSR instruction has drained WB.  This is needed because the CSR read is in
+// MEM now: two CSR instructions must not overlap in MEM and WB.
 always @(posedge clk) begin
-    if (reset | flush[ID])                          csr_wb_flying <= 1'b0;
-    else if (id_issue_0 & id_csr_ctl_0[CSR_WB])     csr_wb_flying <= 1'b1;
-    else if (valid_0[WB] & csr_ctl_0[WB][CSR_WB])   csr_wb_flying <= 1'b0;
+    if (reset | flush[MEM])                             csr_ser_busy <= 1'b0;
+    else if (id_issue_0 & id_csr_ctl_0[CSR_SER])        csr_ser_busy <= 1'b1;
+    else if (valid_0[WB] & csr_ctl_0[WB][CSR_SER])      csr_ser_busy <= 1'b0;
 end
 
 // slot 0, source 1
@@ -1291,7 +1302,7 @@ assign id_fw1_sel_mem_slot0_0 = ~ id_fw1_hit_mem_slot1_0 &   id_fw1_hit_mem_slot
 assign id_fw1_sel_rf_0        = ~ id_fw1_hit_mem_slot1_0 & ~ id_fw1_hit_mem_slot0_0;
 
 assign id_fw1_pend_0   = (id_fw1_sel_mem_slot1_0 & ~ fw_valid_mem_1)
-                       | (id_fw1_sel_mem_slot0_0 & ~ fw_valid_mem_0) | csr_wb_flying;
+                       | (id_fw1_sel_mem_slot0_0 & ~ fw_valid_mem_0);
 assign id_fw1_data_0   = ({32{id_fw1_sel_mem_slot1_0}} & fw_data_mem_1) |
                          ({32{id_fw1_sel_mem_slot0_0}} & fw_data_mem_0) |
                          ({32{id_fw1_sel_rf_0       }} & id_rf_rdata1_0);
@@ -1307,7 +1318,7 @@ assign id_fw2_sel_mem_slot0_0 = ~ id_fw2_hit_mem_slot1_0 &   id_fw2_hit_mem_slot
 assign id_fw2_sel_rf_0        = ~ id_fw2_hit_mem_slot1_0 & ~ id_fw2_hit_mem_slot0_0;
 
 assign id_fw2_pend_0   = (id_fw2_sel_mem_slot1_0 & ~ fw_valid_mem_1)
-                       | (id_fw2_sel_mem_slot0_0 & ~ fw_valid_mem_0) | csr_wb_flying;
+                       | (id_fw2_sel_mem_slot0_0 & ~ fw_valid_mem_0);
 assign id_fw2_data_0   = ({32{id_fw2_sel_mem_slot1_0}} & fw_data_mem_1) |
                          ({32{id_fw2_sel_mem_slot0_0}} & fw_data_mem_0) |
                          ({32{id_fw2_sel_rf_0       }} & id_rf_rdata2_0);
@@ -1329,7 +1340,7 @@ assign id_fw1_sel_rf_1        = ~ id_fw1_hit_id_slot0_1  & ~ id_fw1_hit_mem_slot
 
 assign id_fw1_pend_1   = (id_fw1_sel_id_slot0_1  & ~ fw_valid_id_0)
                        | (id_fw1_sel_mem_slot1_1 & ~ fw_valid_mem_1)
-                       | (id_fw1_sel_mem_slot0_1 & ~ fw_valid_mem_0) | csr_wb_flying;
+                       | (id_fw1_sel_mem_slot0_1 & ~ fw_valid_mem_0);
 assign id_fw1_data_1   = ({32{id_fw1_sel_id_slot0_1 }} & fw_data_id_0 ) |
                          ({32{id_fw1_sel_mem_slot1_1}} & fw_data_mem_1) |
                          ({32{id_fw1_sel_mem_slot0_1}} & fw_data_mem_0) |
@@ -1350,7 +1361,7 @@ assign id_fw2_sel_rf_1        = ~ id_fw2_hit_id_slot0_1  & ~ id_fw2_hit_mem_slot
 
 assign id_fw2_pend_1   = (id_fw2_sel_id_slot0_1  & ~ fw_valid_id_0)
                        | (id_fw2_sel_mem_slot1_1 & ~ fw_valid_mem_1)
-                       | (id_fw2_sel_mem_slot0_1 & ~ fw_valid_mem_0) | csr_wb_flying;
+                       | (id_fw2_sel_mem_slot0_1 & ~ fw_valid_mem_0);
 assign id_fw2_data_1   = ({32{id_fw2_sel_id_slot0_1 }} & fw_data_id_0 ) |
                          ({32{id_fw2_sel_mem_slot1_1}} & fw_data_mem_1) |
                          ({32{id_fw2_sel_mem_slot0_1}} & fw_data_mem_0) |
@@ -1417,7 +1428,7 @@ assign premem_ale_0   = id_mem_en_0 & ((id_mem_size_0[SIZE_HALF] &    alu_result
                                         id_mem_size_0[SIZE_WORD] & (| alu_result_id_0[1:0])));
 assign premem_int_take = int_o;
 assign premem_excp_0   = premem_ale_0 | premem_int_take | id_csr_ctl_0[CSR_EXCP];
-assign premem_csr_ctl_0 = id_csr_ctl_0 | (premem_excp_0 ? (9'h1 << CSR_EXCP) : 9'h0);
+assign premem_csr_ctl_0 = id_csr_ctl_0 | (premem_excp_0 ? (10'h1 << CSR_EXCP) : 10'h0);
 assign premem_excp_cause_0 = id_excp_cause_0
                            | (premem_ale_0 ? (13'h1 << EXCP_ALE) : 13'h0)
                            | (premem_int_take ? (13'h1 << EXCP_INT) : 13'h0);
@@ -1431,7 +1442,7 @@ assign premem_excp_cause_0 = id_excp_cause_0
 // evicts / refills a real line with garbage.
 assign premem_req   = cur_valid_0[ID] & ~ id_fw_pending_0
                     & (id_mem_en_0 | inst_cacop_0) & ~ premem_excp_0
-                    & ~ div_stall;
+                    & ~ div_stall & ~ csr_ser_busy;
 
 always @(posedge clk) begin
     if (allow[MEM]) begin
@@ -1504,7 +1515,7 @@ assign mem_result = ({32{mem_byte}} & ld_byte_ext)  |
 assign mem_ipe_0  = csr_ctl_0[MEM][CSR_PRIV] & (crmd_plv_o != 2'b0);
 assign mem_excp_0 = (csr_ctl_0[MEM][CSR_EXCP] | mem_ipe_0 | (| mem_tlb_cause));
 
-assign mem_csr_ctl_v    = csr_ctl_0[MEM] | ((mem_ipe_0 | (| mem_tlb_cause)) ? (9'h1 << CSR_EXCP) : 9'h0);
+assign mem_csr_ctl_v    = csr_ctl_0[MEM] | ((mem_ipe_0 | (| mem_tlb_cause)) ? (10'h1 << CSR_EXCP) : 10'h0);
 assign mem_excp_cause_0 = excp_cause_0[MEM]
                         | (mem_ipe_0 ? (13'h1 << EXCP_IPE) : 13'h0)
                         | mem_tlb_cause;
@@ -1522,18 +1533,28 @@ assign mem_cacop_ic = mem_cacop & (cacop_code_0[2:0] == 3'd0) & allow[MEM];
 // is flushed by this, every one of them can change the code behind a va
 assign mem_crmd_tlb_cacop = mem_map_wr | mem_tlb | mem_cacop_ic;
 
+// WB redirect target, generated one stage early in MEM and registered together
+// with wb_excp / wb_ertn / wb_crmd_tlb_cacop.  The IF nextpc mux therefore only
+// sees registered data for every non-branch redirect source.
+assign mem_redirect_tgt =
+    (csr_ctl_0[MEM][CSR_ERTN] & ~ mem_excp_0) ? era_o :
+    mem_excp_0 ? (mem_excp_cause_0[EXCP_TLBR] ? tlbrentry_o : eentry_o) :
+    pc_0[MEM] + 32'h4;
+
 always @(posedge clk) begin
     if (reset) begin
         wb_crmd_tlb_cacop <= 1'b0;
         wb_excp           <= 1'b0;
         wb_ertn           <= 1'b0;
         wb_excp_ertn      <= 1'b0;
+        wb_redirect_tgt   <= 32'b0;
     end
     else begin
         wb_crmd_tlb_cacop <= mem_crmd_tlb_cacop & cur_valid_0[MEM];
         wb_excp           <= mem_excp_0 & cur_valid_0[MEM];
         wb_ertn           <= csr_ctl_0[MEM][CSR_ERTN] & ~ mem_excp_0 & cur_valid_0[MEM];
         wb_excp_ertn      <= (csr_ctl_0[MEM][CSR_ERTN] | mem_excp_0) & cur_valid_0[MEM];
+        wb_redirect_tgt   <= mem_redirect_tgt;
     end
 end
 
@@ -1604,6 +1625,19 @@ always @(posedge clk) begin
                         ? alu_result_mem_0 : pc_0[MEM];
 end
 
+// TLBSRCH result: searched in MEM, registered into the WB cycle where the
+// csr file writes TLBIDX (Index / NE).
+always @(posedge clk) begin
+    if (reset) begin
+        tlb_srch_found_wb <= 1'b0;
+        tlb_srch_index_wb <= 4'b0;
+    end
+    else begin
+        tlb_srch_found_wb <= tlb_s1_found;
+        tlb_srch_index_wb <= tlb_s1_index;
+    end
+end
+
 // The write enables use the raw valid_*[WB] plus the registered wb_flush, not
 // cur_valid_*[WB] / flush_slot_1_2[WB]: the RF write-first bypass is combinational into
 // the ID branch compare, so rf_we must not depend on the flush vector (the
@@ -1625,11 +1659,17 @@ assign rf_wdata_1 = result_wb_1;
 // forwarding networks mark it pending and never forward csr_rdata.
 assign rf_we_csr    = gr_we_0[WB] && valid_0[WB] && ~ csr_ctl_0[WB][CSR_EXCP]
                     && csr_ctl_0[WB][CSR_WB];
-assign rf_wdata_csr = csr_ctl_0[WB][CSR_RD]      ? csr_rdata      :
-                      csr_ctl_0[WB][CSR_RDCNTID] ? csr_rdata      :
-                      csr_ctl_0[WB][CSR_RDCNTVL] ? timer_o[31: 0] :
-                      csr_ctl_0[WB][CSR_RDCNTVH] ? timer_o[63:32] :
-                                                 csr_rdata;
+// the CSR read value (and a timer sample) is taken in MEM and registered once
+// on the way to WB, so the CSR read mux is no longer on the WB write path
+assign csr_rdata_mem = csr_ctl_0[MEM][CSR_RDCNTVL] ? timer_o[31: 0] :
+                       csr_ctl_0[MEM][CSR_RDCNTVH] ? timer_o[63:32] :
+                                                     csr_rdata;
+
+always @(posedge clk) begin
+    csr_rdata_wb <= csr_rdata_mem;
+end
+
+assign rf_wdata_csr = csr_rdata_wb;
 
 assign excp_ecode    = excp_cause_0[WB][EXCP_INT]  ? 6'h0 :
                        excp_cause_0[WB][EXCP_ALE]  ? 6'h9 :
@@ -1653,7 +1693,7 @@ assign excp_badv_en  = wb_excp & ~ excp_cause_0[WB][EXCP_INT]
                                 & (excp_cause_0[WB][EXCP_ALE] | excp_cause_0[WB][EXCP_ADEF] | excp_tlb);
 
 assign csr_we      = valid_0[WB] & csr_ctl_0[WB][CSR_WE] & ~ csr_ctl_0[WB][CSR_EXCP];
-assign csr_raddr   = csr_num_0[WB];
+assign csr_raddr   = csr_num_0[MEM];
 assign csr_waddr   = csr_num_0[WB];
 assign csr_wdata_w = csr_wdata_0[WB];
 
@@ -1662,8 +1702,13 @@ assign csr_wdata_w = csr_wdata_0[WB];
 // ===========================================================================
 assign tlb_s0_vppn     = pc_0[IF][31:13];
 assign tlb_s0_va_bit12 = pc_0[IF][12];
-assign tlb_s1_vppn     = alu_result_mem_0[31:13];
-assign tlb_s1_va_bit12 = alu_result_mem_0[12];
+// TLBSRCH uses the s1 port in its MEM cycle (it has no memory access of its
+// own), so the dedicated s2 search port is gone.  The search result is
+// registered and written to TLBIDX in WB.
+assign tlb_s1_vppn     = tlb_op_0[MEM][TLB_SRCH] ? tlbehi_vppn_o
+                                                 : alu_result_mem_0[31:13];
+assign tlb_s1_va_bit12 = tlb_op_0[MEM][TLB_SRCH] ? 1'b0
+                                                 : alu_result_mem_0[12];
 
 assign tlb_rd_lo0 = {4'b0, tlb_r_ppn0, 1'b0, tlb_r_g, tlb_r_mat0, tlb_r_plv0, tlb_r_d0, tlb_r_v0};
 assign tlb_rd_lo1 = {4'b0, tlb_r_ppn1, 1'b0, tlb_r_g, tlb_r_mat1, tlb_r_plv1, tlb_r_d1, tlb_r_v1};
@@ -1715,8 +1760,6 @@ assign mem_tlb_cause = ({13{mem_tlb_chk}} &
                         (map_mode & ~ mem_dmw_hit & mem_we_0 & ~ tlb_s1_d)      ? (13'h1 << EXCP_PME ) :
                                                                                    13'h0));
 
-assign excp_entry = excp_cause_0[WB][EXCP_TLBR] ? tlbrentry_o : eentry_o;
-
 // ===========================================================================
 // instances
 // ===========================================================================
@@ -1760,18 +1803,13 @@ tlb u_tlb(
     .s1_va_bit12  (tlb_s1_va_bit12),
     .s1_asid      (asid_o         ),
     .s1_found     (tlb_s1_found   ),
-    .s1_index     (               ),
+    .s1_index     (tlb_s1_index   ),
     .s1_ppn       (tlb_s1_ppn     ),
     .s1_ps        (tlb_s1_ps      ),
     .s1_plv       (tlb_s1_plv     ),
     .s1_mat       (tlb_s1_mat     ),
     .s1_d         (tlb_s1_d       ),
     .s1_v         (tlb_s1_v       ),
-
-    .s2_vppn      (tlbehi_vppn_o  ),
-    .s2_asid      (asid_o         ),
-    .s2_found     (tlb_s2_found   ),
-    .s2_index     (tlb_s2_index   ),
 
     .invtlb_valid (wb_tlb_inv     ),
     .invtlb_op    (invtlb_op_0[WB]),
@@ -1833,8 +1871,8 @@ csr u_csr(
     .ipi_i           (1'b0              ),
     .tlb_we_i        (wb_tlb_commit     ),
     .tlb_sel_i       (tlb_csr_sel       ),
-    .tlb_srch_hit_i  (tlb_s2_found      ),
-    .tlb_srch_index_i(tlb_s2_index      ),
+    .tlb_srch_hit_i  (tlb_srch_found_wb ),
+    .tlb_srch_index_i(tlb_srch_index_wb ),
     .tlb_rd_e_i      (tlb_r_e           ),
     .tlb_rd_vppn_i   (tlb_r_vppn        ),
     .tlb_rd_ps_i     (tlb_r_ps          ),
