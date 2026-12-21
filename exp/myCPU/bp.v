@@ -19,8 +19,8 @@
 //      The pair va and va + 4 have opposite va[2] (and so opposite index[0]),
 //      hence the two lookups always go to different banks: one read per bank
 //      still returns both counters in one cycle.  The GHR is a 12-bit
-//      non-speculative history register, updated with the real direction when
-//      a conditional branch resolves.
+//      speculative history register: fetched conditional branches shift in the
+//      predicted direction; a misprediction restores the committed history.
 //
 // read : preif_va (and allow) in, prediction of preif_va / preif_va + 4 in IF,
 //        one cycle later.  va[31:12] and va_even/va_odd are registered with the
@@ -42,8 +42,9 @@
 //        write edge (no write -> read bypass), while the IF-stage valid lookup
 //        sees the write; this same-index mismatch is accepted.  There is no
 //        global flush: valid is repaired entry by entry, and reset clears the
-//        valid bits / GHR / RAS but not the BTB/BHT contents.  A call or
-//        return also updates the 8-entry RAS (push pc+4 / pop) at resolution.
+//        valid bits / GHR / RAS but not the BTB/BHT contents.  Fetched calls /
+//        returns update the speculative 8-entry RAS (push pc+4 / pop); a
+//        committed copy at resolution and wr_miss restore it after a miss.
 module bp(
     input  wire        clk,
     input  wire        reset,       // clears the valid bits, GHR and RAS
@@ -51,6 +52,7 @@ module bp(
     // read: preif va -> next cycle
     input  wire [31:0] preif_va,
     input  wire        allow,       // the fetch this lookup is for enters IF
+    input  wire        fetch_pair,  // the second word of the pair is fetched
     output wire [ 1:0] pred,        // [0] preif_va, [1] preif_va + 4 taken
     output wire [ 1:0] bht_0,       // 2bit counters of the two entries
     output wire [ 1:0] bht_1,
@@ -67,7 +69,8 @@ module bp(
     input  wire [31:0] wr_target,
     input  wire [ 1:0] wr_bht,      // the new counter of wr_pc
     input  wire [11:0] wr_bht_idx,  // the gshare index that was read at fetch
-    input  wire        wr_taken     // real direction of the conditional branch
+    input  wire        wr_taken,    // real direction of the conditional branch
+    input  wire        wr_miss      // this resolution is a prediction miss
 );
 
 localparam TAG_W = 20;              // va[31:12]
@@ -106,17 +109,14 @@ assign btb_idx_odd  = va_odd [11:3];
 assign rd_va_hi   = preif_va[31:12];
 assign rd_sel     = preif_va[2];            // which table holds preif_va
 
-// 12-bit non-speculative GHR.  Reset clears it; a conditional branch
-// resolution shifts in its real direction.  There is no flush: the top level
-// only writes BHT/GHR for a real branch resolution.
+// 12-bit speculative GHR (used for the BHT index) plus the committed copy
+// kept for misprediction recovery.  Fetched conditional branches shift the
+// speculative copy by their predicted direction; a resolution shifts the
+// committed copy by the real direction.
 reg [11:0] ghr;
+reg [11:0] ghr_arch;
 
 assign bht_ghr_en = wr_en & wr_is_br & (wr_type == TYPE_COND);
-
-always @(posedge clk) begin
-    if (reset)           ghr <= 12'b0;
-    else if (bht_ghr_en) ghr <= {ghr[10:0], wr_taken};
-end
 
 // gshare indices of the two words.  va and va + 4 have opposite bit 2, so
 // their index LSBs differ and the two lookups land in different banks even
@@ -141,6 +141,7 @@ reg [511:0] valid_even, valid_odd;
 // therefore be seen by valid while tag/target are still old; same-index
 // redirects are an accepted corner case.
 reg  [19:0] rd_va_hi_r;
+reg  [31:0] preif_va_r;
 reg         rd_sel_r, allow_r;
 reg  [ 8:0] v_index_even, v_index_odd;
 reg         bht_sel_r;
@@ -150,6 +151,7 @@ wire        v_pc, v_pc4;
 always @(posedge clk) begin
     if (reset) begin
         rd_va_hi_r      <= 20'b0;
+        preif_va_r      <= 32'b0;
         rd_sel_r        <= 1'b0;
         allow_r         <= 1'b0;
         v_index_even    <= 9'b0;
@@ -160,6 +162,7 @@ always @(posedge clk) begin
     end
     else begin
         rd_va_hi_r      <= rd_va_hi;
+        preif_va_r      <= preif_va;
         rd_sel_r        <= rd_sel;
         allow_r         <= allow;
         v_index_even    <= va_even[11:3];
@@ -196,35 +199,21 @@ assign tt_pc4   = rd_sel_r ? tt_even  : tt_odd;
 assign hit_pc  = v_pc  & (tt_pc [TT_W-1:2] == rd_va_hi_r);
 assign hit_pc4 = v_pc4 & (tt_pc4[TT_W-1:2] == rd_va_hi_r);
 
-// return-address stack (RAS), 8 entries.  Push/pop is non-speculative and
-// happens when a call/return resolves (the same write port as the BTB).  A
-// push when full overwrites the oldest entry (circular stack); a pop when
-// empty is ignored.  Fetch reads the top without popping.
+// return-address stack (RAS), 8 entries.  The speculative stack is pushed /
+// popped by fetched calls / returns (using the BTB type).  The committed stack
+// is updated when a call / return resolves and is copied into the speculative
+// stack on a misprediction recovery.  A push when full overwrites the oldest
+// entry (circular stack); a pop when empty is ignored.
 reg [29:0] ras [0:RAS_DEPTH-1];
 reg [ 2:0] ras_sp;
 reg [ 3:0] ras_count;
-wire        ras_push = wr_en & wr_is_br & (wr_type == TYPE_CALL);
-wire        ras_pop  = wr_en & wr_is_br & (wr_type == TYPE_RET);
+reg [29:0] ras_arch [0:RAS_DEPTH-1];
+reg [ 2:0] ras_arch_sp;
+reg [ 3:0] ras_arch_count;
+wire        ras_arch_push = wr_en & wr_is_br & (wr_type == TYPE_CALL);
+wire        ras_arch_pop  = wr_en & wr_is_br & (wr_type == TYPE_RET);
 wire [29:0] ras_top  = ras[ras_sp - 3'd1];
 wire        ras_valid = (ras_count != 4'd0);
-
-always @(posedge clk) begin
-    if (reset) begin
-        ras_sp    <= 3'b0;
-        ras_count <= 4'b0;
-    end
-    else if (ras_push) begin
-        ras[ras_sp] <= wr_pc[31:2] + 30'd1;     // return address = pc + 4
-        ras_sp      <= ras_sp + 3'd1;
-        if (ras_count != 4'd8) ras_count <= ras_count + 4'd1;
-    end
-    else if (ras_pop) begin
-        if (ras_valid) begin
-            ras_sp    <= ras_sp - 3'd1;
-            ras_count <= ras_count - 4'd1;
-        end
-    end
-end
 
 // the target is the entry's field, hit / allow are not gated into it: the
 // caller only uses it when pred says taken (and pred is allow gated).  A
@@ -246,6 +235,91 @@ assign bht_idx_1 = bht_idx_1_r;
 // call and return are always taken
 assign pred[0] = allow_r & hit_pc  & ((tt_pc [1:0] == TYPE_COND) ? bht_0[1] : 1'b1);
 assign pred[1] = allow_r & hit_pc4 & ((tt_pc4[1:0] == TYPE_COND) ? bht_1[1] : 1'b1);
+
+// speculative update from the fetched pair.  Slot 1 is only fetched when the
+// top level really fetched a pair and slot 0 was not predicted taken.
+wire fetch1_en  = fetch_pair & ~ pred[0];
+wire fetch_call0 = allow_r & hit_pc  & (tt_pc [1:0] == TYPE_CALL);
+wire fetch_ret0  = allow_r & hit_pc  & (tt_pc [1:0] == TYPE_RET );
+wire fetch_call1 = allow_r & hit_pc4 & (tt_pc4[1:0] == TYPE_CALL) & fetch1_en;
+wire fetch_ret1  = allow_r & hit_pc4 & (tt_pc4[1:0] == TYPE_RET ) & fetch1_en;
+wire fetch_cond0 = allow_r & hit_pc  & (tt_pc [1:0] == TYPE_COND);
+wire fetch_cond1 = allow_r & hit_pc4 & (tt_pc4[1:0] == TYPE_COND) & fetch1_en;
+wire [29:0] fetch_call_pc = fetch_call0 ? (preif_va_r[31:2] + 30'd1)
+                                        : (preif_va_r[31:2] + 30'd2);
+wire [11:0] ghr_after0 = fetch_cond0 ? {ghr[10:0], bht_0[1]} : ghr;
+wire [11:0] ghr_after1 = fetch_cond1 ? {ghr_after0[10:0], bht_1[1]} : ghr_after0;
+wire [11:0] ghr_recover = (wr_is_br & (wr_type == TYPE_COND))
+                        ? {ghr_arch[10:0], wr_taken} : ghr_arch;
+
+integer k;
+always @(posedge clk) begin
+    if (reset) begin
+        ghr          <= 12'b0;
+        ghr_arch     <= 12'b0;
+        ras_sp       <= 3'b0;
+        ras_count    <= 4'b0;
+        ras_arch_sp  <= 3'b0;
+        ras_arch_count <= 4'b0;
+    end
+    else begin
+        // committed history: real direction of a resolved conditional branch
+        if (bht_ghr_en) ghr_arch <= {ghr_arch[10:0], wr_taken};
+
+        // speculative history: fetched predictions, or restore on a miss
+        if (wr_en & wr_miss) ghr <= ghr_recover;
+        else                 ghr <= ghr_after1;
+
+        // committed RAS: real call/return at resolution
+        if (ras_arch_push) begin
+            ras_arch[ras_arch_sp] <= wr_pc[31:2] + 30'd1;
+            ras_arch_sp  <= ras_arch_sp + 3'd1;
+            if (ras_arch_count != 4'd8)
+                ras_arch_count <= ras_arch_count + 4'd1;
+        end
+        else if (ras_arch_pop) begin
+            if (ras_arch_count != 4'd0) begin
+                ras_arch_sp  <= ras_arch_sp - 3'd1;
+                ras_arch_count <= ras_arch_count - 4'd1;
+            end
+        end
+
+        // speculative RAS: fetched call/return, or copy the committed stack
+        // on a prediction miss (including the resolving branch's own effect)
+        if (wr_en & wr_miss) begin
+            for (k = 0; k < RAS_DEPTH; k = k + 1) begin
+                if (ras_arch_push && (ras_arch_sp == k))
+                    ras[k] <= wr_pc[31:2] + 30'd1;
+                else
+                    ras[k] <= ras_arch[k];
+            end
+            if (ras_arch_push) begin
+                ras_sp    <= ras_arch_sp + 3'd1;
+                ras_count <= (ras_arch_count == 4'd8) ? 4'd8
+                                                      : (ras_arch_count + 4'd1);
+            end
+            else if (ras_arch_pop && (ras_arch_count != 4'd0)) begin
+                ras_sp    <= ras_arch_sp - 3'd1;
+                ras_count <= ras_arch_count - 4'd1;
+            end
+            else begin
+                ras_sp    <= ras_arch_sp;
+                ras_count <= ras_arch_count;
+            end
+        end
+        else if (fetch_call0 | fetch_call1) begin
+            ras[ras_sp] <= fetch_call_pc;
+            ras_sp      <= ras_sp + 3'd1;
+            if (ras_count != 4'd8) ras_count <= ras_count + 4'd1;
+        end
+        else if (fetch_ret0 | fetch_ret1) begin
+            if (ras_count != 4'd0) begin
+                ras_sp    <= ras_sp - 3'd1;
+                ras_count <= ras_count - 4'd1;
+            end
+        end
+    end
+end
 
 // BHT write: use the saved index of the fetch, because the GHR may have
 // advanced since then.  Bank is the index LSB, address is index[11:1].

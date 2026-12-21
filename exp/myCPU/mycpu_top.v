@@ -266,6 +266,7 @@ wire [31:0] bp_wr_pc, bp_wr_tgt;
 wire [ 1:0] bp_wr_bht;
 wire [11:0] bp_wr_bht_idx;
 wire        bp_wr_taken;
+wire        bp_wr_miss;
 wire        bp_wr_s0, bp_wr_s1;
 // one shared branch redirect, per-slot source flags
 wire        br_miss_id;
@@ -1266,12 +1267,14 @@ assign bp_wr_bht   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
 // is computed inside bp from wr_en & wr_type & wr_is_br.
 assign bp_wr_bht_idx = bp_wr_s0 ? bht_idx_id_0 : bht_idx_id_1;
 assign bp_wr_taken   = bp_wr_s0 ? br_taken_id_0 : br_taken_id_1;
+assign bp_wr_miss    = bp_wr_s0 ? br_miss_id_0  : br_miss_id_1;
 
 bp u_bp(
     .clk       (clk                     ),
     .reset     (reset                   ),
     .preif_va  (nextpc                  ),
     .allow     (allow[IF]               ),
+    .fetch_pair(if_pair                 ),
     .pred      ({if_pred_1, if_pred_0}  ),
     .bht_0     (if_bht_0                ),
     .bht_1     (if_bht_1                ),
@@ -1286,7 +1289,8 @@ bp u_bp(
     .wr_target (bp_wr_tgt               ),
     .wr_bht    (bp_wr_bht               ),
     .wr_bht_idx(bp_wr_bht_idx           ),
-    .wr_taken  (bp_wr_taken             )
+    .wr_taken  (bp_wr_taken             ),
+    .wr_miss   (bp_wr_miss              )
 );
 
 
