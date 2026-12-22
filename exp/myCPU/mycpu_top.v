@@ -258,17 +258,25 @@ wire        br_miss_id_1;
 wire [31:0] br_redir_pc_id_1;
 wire        slot1_br_ok;
 wire        slot0_mem_mem, mem_waw_pair, slot1_mem_early, slot1_advance;
-// slot-1 branch update (resolved in ID, predictor written in the resolution cycle)
+// slot-1 branch update (resolved in ID, predictor write captured now and
+// applied one cycle later)
 wire        id_br_cond_1, id_br_resolve_1;
 wire        id_br_call_1, id_br_ret_1;
 wire [ 1:0] id_bht_new_1;
-// predictor write port: one writer, slot 0 wins
-wire        bp_wr_en, bp_wr_is_br;
-wire [ 1:0] bp_wr_type;
-wire [31:0] bp_wr_pc, bp_wr_tgt;
-wire [ 1:0] bp_wr_bht;
-wire [11:0] bp_wr_bht_idx;
-wire        bp_wr_taken;
+// predictor write port: one writer, slot 0 wins.  The *_id view is captured
+// in the resolution cycle; the *_reg copy actually drives bp one cycle later.
+wire        bp_wr_en_id, bp_wr_is_br_id;
+wire [ 1:0] bp_wr_type_id;
+wire [31:0] bp_wr_pc_id, bp_wr_tgt_id;
+wire [ 1:0] bp_wr_bht_id;
+wire [11:0] bp_wr_bht_idx_id;
+wire        bp_wr_taken_id;
+reg         bp_wr_en_reg, bp_wr_is_br_reg;
+reg  [ 1:0] bp_wr_type_reg;
+reg  [31:0] bp_wr_pc_reg, bp_wr_tgt_reg;
+reg  [ 1:0] bp_wr_bht_reg;
+reg  [11:0] bp_wr_bht_idx_reg;
+reg         bp_wr_taken_reg;
 wire        bp_wr_s0, bp_wr_s1;
 // one shared branch redirect, per-slot source flags
 wire        br_miss_id;
@@ -503,7 +511,8 @@ wire [TOTAL_STAGE_WIDTH-1:0] next_valid_0, next_valid_1, next_valid_2;
 //   br_pend       : a branch resolved in ID last cycle and asked for a redirect
 // The branch's redirect is registered: ID no longer drives the fetch pc / the
 // flush combinationally (that was the long path), it lands one cycle later.
-// The BTB/BHT update still happens in the resolution cycle itself.
+// The BTB/BHT update is captured in the resolution cycle and written one
+// cycle later as well.
 reg         br_pend;                    // the redirect asked for last cycle
 reg  [31:0] br_pend_tgt;                // ... and where to
 reg         br_pend_took;               // the branch left ID on that cycle
@@ -1311,19 +1320,39 @@ assign id_br_type_1 = id_br_call_1 ? BP_CALL :
 // prediction turns out to be wrong, regardless of page-table changes.
 assign bp_wr_s0    = id_br_resolve_0 | (br_miss_id_0 & ~ id_br_is_0);
 assign bp_wr_s1    = id_br_resolve_1 | (br_miss_id_1 & ~ id_is_br_1);
-assign bp_wr_en    = bp_wr_s0 | bp_wr_s1;
-assign bp_wr_is_br = bp_wr_s0 ? id_br_resolve_0 : id_br_resolve_1;
-assign bp_wr_pc    = bp_wr_s0 ? pc_0[ID]       : pc_1[ID];
-assign bp_wr_type  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_type_0 : BP_UNC)
-                              : (id_br_resolve_1 ? id_br_type_1 : BP_UNC);
-assign bp_wr_tgt   = bp_wr_s0 ? br_target_id_0 : br_target_id_1;
-assign bp_wr_bht   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
+assign bp_wr_en_id    = bp_wr_s0 | bp_wr_s1;
+assign bp_wr_is_br_id = bp_wr_s0 ? id_br_resolve_0 : id_br_resolve_1;
+assign bp_wr_pc_id    = bp_wr_s0 ? pc_0[ID]       : pc_1[ID];
+assign bp_wr_type_id  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_type_0 : BP_UNC)
+                                 : (id_br_resolve_1 ? id_br_type_1 : BP_UNC);
+assign bp_wr_tgt_id   = bp_wr_s0 ? br_target_id_0 : br_target_id_1;
+assign bp_wr_bht_id   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
 // gshare: write the counter at the index saved when this branch was fetched.
 // BHT and GHR only update for wr_is_br=1 (real conditional branch); a
 // non-branch clear has wr_type=0, so it never touches them.  The update enable
 // is computed inside bp from wr_en & wr_type & wr_is_br.
-assign bp_wr_bht_idx = bp_wr_s0 ? bht_idx_id_0 : bht_idx_id_1;
-assign bp_wr_taken   = bp_wr_s0 ? br_taken_id_0 : br_taken_id_1;
+assign bp_wr_bht_idx_id = bp_wr_s0 ? bht_idx_id_0 : bht_idx_id_1;
+assign bp_wr_taken_id   = bp_wr_s0 ? br_taken_id_0 : br_taken_id_1;
+
+// Delay the predictor write by one cycle.  The fields are captured here in
+// the resolution cycle; the next cycle they drive bp's write port.  A new
+// branch can resolve in that next cycle, but it is only captured at the same
+// edge, so the single write port never sees two updates at once.
+always @(posedge clk) begin
+    if (reset) begin
+        bp_wr_en_reg <= 1'b0;
+    end
+    else begin
+        bp_wr_en_reg      <= bp_wr_en_id;
+        bp_wr_is_br_reg   <= bp_wr_is_br_id;
+        bp_wr_type_reg    <= bp_wr_type_id;
+        bp_wr_pc_reg      <= bp_wr_pc_id;
+        bp_wr_tgt_reg     <= bp_wr_tgt_id;
+        bp_wr_bht_reg     <= bp_wr_bht_id;
+        bp_wr_bht_idx_reg <= bp_wr_bht_idx_id;
+        bp_wr_taken_reg   <= bp_wr_taken_id;
+    end
+end
 
 bp u_bp(
     .clk       (clk                     ),
@@ -1337,14 +1366,14 @@ bp u_bp(
     .bht_idx_1 (if_bht_idx_1            ),
     .tgt_0     (if_tgt_0                ),
     .tgt_1     (if_tgt_1                ),
-    .wr_en     (bp_wr_en                ),
-    .wr_pc     (bp_wr_pc                ),
-    .wr_is_br  (bp_wr_is_br             ),
-    .wr_type   (bp_wr_type              ),
-    .wr_target (bp_wr_tgt               ),
-    .wr_bht    (bp_wr_bht               ),
-    .wr_bht_idx(bp_wr_bht_idx           ),
-    .wr_taken  (bp_wr_taken             )
+    .wr_en     (bp_wr_en_reg            ),
+    .wr_pc     (bp_wr_pc_reg            ),
+    .wr_is_br  (bp_wr_is_br_reg         ),
+    .wr_type   (bp_wr_type_reg          ),
+    .wr_target (bp_wr_tgt_reg           ),
+    .wr_bht    (bp_wr_bht_reg           ),
+    .wr_bht_idx(bp_wr_bht_idx_reg       ),
+    .wr_taken  (bp_wr_taken_reg         )
 );
 
 
