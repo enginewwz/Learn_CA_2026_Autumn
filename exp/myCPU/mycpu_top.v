@@ -1501,17 +1501,16 @@ bp u_bp(
 // ID: forwarding (MEM slot 0 / slot 1 -> ID)
 // ===========================================================================
 // fw_valid_mem_*: this MEM slot holds a result that is ready to be handed to
-// ID.  A plain ALU result is always ready.  A load that is finishing a
-// cache/uncached access this cycle already has its value (mem_result)
-// combinationally, so expose it to ID one cycle earlier than the MEM/WB
-// register and remove the load-use bubble on hits; `mem_pending` still holds
-// the consumer while the load misses / is aborted.  mul/div results are only
-// selected at the MEM/WB edge, and a CSR write goes through the dedicated RF
-// port (the CSR instruction serializes issue).
-wire fw_load_ready_0 = res_from_mem_0 & ~ mem_we_0 & ~ mem_pending & ~ mem_excp_0;
-assign fw_valid_mem_0 = (~ mem_en_0 | fw_load_ready_0)
-                      & ~ csr_ctl_0[MEM][CSR_WB] & ~ mul_pos_0 & ~ div_pos_0;
-assign fw_data_mem_0  = res_from_mem_0 ? mem_result : alu_result_mem_0;
+// ID.  Only a plain ALU result qualifies: a load needs its data, mul/div
+// results are only selected at the MEM/WB edge, and a CSR write goes through
+// the dedicated RF port (the CSR instruction serializes issue).
+//
+// A load result deliberately stays on the MEM/WB path.  Forwarding
+// mem_result to ID in the same MEM cycle would merge the cache/uncached
+// completion and the ID use into one cycle; that path does not close at
+// 18 ns, so keep the original two-cycle load-use behavior.
+assign fw_valid_mem_0 = ~ mem_en_0 & ~ csr_ctl_0[MEM][CSR_WB] & ~ mul_pos_0 & ~ div_pos_0;
+assign fw_data_mem_0  = alu_result_mem_0;
 assign fw_valid_mem_1 = ~ mul_pos_1;            // slot 1 is ALU/branch or mul
 assign fw_data_mem_1  = alu_result_mem_1;
 
