@@ -583,18 +583,16 @@ assign slot1_mem_early = DUAL_EN & slot0_mem_mem & ~ mem_excp_0
 assign slot1_advance = cur_valid_1[MEM] & (allow[MEM] | slot1_mem_early);
 
 // An ALU-only slot 0 may bypass a stalled MEM load/store through the free
-// lane 1.  It must not be exceptional (including interrupts), must not depend
-// on the waiting load, and must not WAW against it.
+// lane 1.  It must not be exceptional (including interrupts) and must not
+// depend on the waiting load.  A WAW against the waiting load is handled by
+// mem_waw_pair at MEM: the injected instruction simply waits there.
 assign id_alu_only_0 = (| id_alu_op_0) & ~ id_br_is_0 & ~ id_csr_block_0
                      & ~ id_mem_en_0 & ~ (| id_md_op_0) & ~ id_excp_cause_0;
 assign id_inject = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ csr_ser_busy
                  & ~ allow[MEM] & cur_valid_0[MEM] & mem_en_0
                  & ~ mem_excp_0 & ~ premem_excp_0
                  & id_alu_only_0 & cq_room1
-                 & (~ cur_valid_1[MEM] | slot1_advance)
-                 & ~ (gr_we_0[MEM] & id_gr_we_0
-                      & (dest_0[MEM] != 5'd0) & (id_dest_0 != 5'd0)
-                      & (dest_0[MEM] == id_dest_0));
+                 & (~ cur_valid_1[MEM] | slot1_advance);
 
 // ---- next_valid -----------------------------------------------------------
 // The source of the ID bit is the ID queue fill (id_next_valid_k) instead of
