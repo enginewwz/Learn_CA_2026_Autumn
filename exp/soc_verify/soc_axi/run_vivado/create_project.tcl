@@ -93,9 +93,14 @@ proc make_cache_ram {name width depth mode ports} {
     create_ip -name blk_mem_gen -vendor xilinx.com -library ip -version 8.4 \
               -module_name $name
     set ByteWE false
-    if {$name eq "data_ram"} { set ByteWE true }
+    set ByteSize 9
+    if {$name eq "data_ram"} {
+        set ByteWE true
+        set ByteSize 8
+    }
     set Common [list \
         CONFIG.PRIM_type_to_Implement {BRAM} \
+        CONFIG.Byte_Size $ByteSize \
         CONFIG.Write_Width_A $width \
         CONFIG.Write_Depth_A $depth \
         CONFIG.Enable_A {Use_ENA_Pin} \
