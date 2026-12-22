@@ -541,13 +541,16 @@ sram_axi_bridge u_bridge(
 );
 
 // icache refill: an in-flight refill must not put a line back after an icache
-// cacop invalidated it (its data was read before the cacop), and a refill for a
-// fetch that is being discarded (abort / flush) is not worth caching either.
-// Both are a single-cycle event, so the decision is kept until the write.
+// cacop invalidated it (its data was read before the cacop).  A branch redirect
+// or an aborted fetch must NOT kill the refill: the line is still valid data
+// for its address, and cancelling it makes every branch that resolves while a
+// miss is in flight throw the line away (so the same line is refetched on the
+// next execution).  Only the cacop can invalidate a line while it is being
+// fetched, and that event is latched until the refill write.
 wire ic_refill_abandon;
 reg  ic_refill_kill;
 
-assign ic_refill_abandon = if_state[mem_read] & (if_abort | ic_cacop);
+assign ic_refill_abandon = if_state[mem_read] & ic_cacop;
 
 always @(posedge clk) begin
     if (reset)                     ic_refill_kill <= 1'b0;

@@ -189,6 +189,19 @@ wire        if_pred_0, if_pred_1;   // the pair's two words are predicted taken
 wire [ 1:0] if_bht_0,  if_bht_1;    // their 2bit counters, read at the fetch
 wire [11:0] if_bht_idx_0, if_bht_idx_1; // gshare indices used for those reads
 wire [31:0] if_tgt_0,  if_tgt_1;    // their predicted targets
+// The predictor lookup is for nextpc, so it describes the *next* fetch.  When
+// IF cannot advance, the predictor output keeps moving while the instruction
+// held in IF still needs its own prediction.  Keep the last valid prediction in
+// hold registers and use it while IF is stalled.
+reg         allow_if_d;
+reg         if_pred_0_hold, if_pred_1_hold;
+reg [ 1:0]  if_bht_0_hold, if_bht_1_hold;
+reg [11:0]  if_bht_idx_0_hold, if_bht_idx_1_hold;
+reg [31:0]  if_tgt_0_hold, if_tgt_1_hold;
+wire        if_pred_0_eff, if_pred_1_eff;
+wire [ 1:0] if_bht_0_eff, if_bht_1_eff;
+wire [11:0] if_bht_idx_0_eff, if_bht_idx_1_eff;
+wire [31:0] if_tgt_0_eff, if_tgt_1_eff;
 wire        if_pair;                // this fetch really returns two words
 wire [31:0] if_pred_nextpc;         // fetch address the prediction asks for
 // resolved branch (slot 0) vs the prediction: redirect + kill if they differ
@@ -571,6 +584,46 @@ assign allow[MEM] = ~ stall[MEM] & allow[WB];
 assign allow[ID]  = id_room;
 assign allow[IF]  = ~ stall[IF]  & allow[ID];
 
+// When IF stalls the predictor is still looking up nextpc (the fetch after
+// the held one).  The held instruction's prediction must not be overwritten or
+// cleared by the predictor's allow gate.  Latch the prediction on the first
+// stall cycle and select it while IF stays stalled.
+assign if_pred_0_eff = allow_if_d ? if_pred_0 : if_pred_0_hold;
+assign if_pred_1_eff = allow_if_d ? if_pred_1 : if_pred_1_hold;
+assign if_bht_0_eff  = allow_if_d ? if_bht_0  : if_bht_0_hold;
+assign if_bht_1_eff  = allow_if_d ? if_bht_1  : if_bht_1_hold;
+assign if_bht_idx_0_eff = allow_if_d ? if_bht_idx_0 : if_bht_idx_0_hold;
+assign if_bht_idx_1_eff = allow_if_d ? if_bht_idx_1 : if_bht_idx_1_hold;
+assign if_tgt_0_eff  = allow_if_d ? if_tgt_0  : if_tgt_0_hold;
+assign if_tgt_1_eff  = allow_if_d ? if_tgt_1  : if_tgt_1_hold;
+
+always @(posedge clk) begin
+    if (reset) begin
+        allow_if_d <= 1'b1;
+        if_pred_0_hold <= 1'b0;
+        if_pred_1_hold <= 1'b0;
+        if_bht_0_hold <= 2'b0;
+        if_bht_1_hold <= 2'b0;
+        if_bht_idx_0_hold <= 12'b0;
+        if_bht_idx_1_hold <= 12'b0;
+        if_tgt_0_hold <= 32'b0;
+        if_tgt_1_hold <= 32'b0;
+    end
+    else begin
+        allow_if_d <= allow[IF];
+        if (!allow[IF] && allow_if_d) begin
+            if_pred_0_hold <= if_pred_0;
+            if_pred_1_hold <= if_pred_1;
+            if_bht_0_hold  <= if_bht_0;
+            if_bht_1_hold  <= if_bht_1;
+            if_bht_idx_0_hold <= if_bht_idx_0;
+            if_bht_idx_1_hold <= if_bht_idx_1;
+            if_tgt_0_hold <= if_tgt_0;
+            if_tgt_1_hold <= if_tgt_1;
+        end
+    end
+end
+
 // ---- issue = dequeue from the ID queue ------------------------------------
 // Slot 0 leaves ID when neither ID (its operands) nor MEM blocks; slot 1 also
 // needs its own qualification.
@@ -676,13 +729,13 @@ assign if_pair = ~ ((& pc_0[IF][5:2]) | ~ (if_mat == 2'b01) | if_excp);
 
 // the first word is a predicted taken branch: only it goes to ID (the pc + 4
 // slot is a bubble) and the next fetch is the predicted target
-assign if_fetch_single = ~ if_pair | if_pred_0;
+assign if_fetch_single = ~ if_pair | if_pred_0_eff;
 
 assign seq_pc = pc_0[IF] + (if_fetch_single ? 32'h4 : 32'h8);
 
 // predicted next fetch: the second word of the pair may be the taken branch
-assign if_pred_nextpc = if_pred_0            ? if_tgt_0 :
-                        (if_pair & if_pred_1) ? if_tgt_1 : seq_pc;
+assign if_pred_nextpc = if_pred_0_eff            ? if_tgt_0_eff :
+                        (if_pair & if_pred_1_eff) ? if_tgt_1_eff : seq_pc;
 
 assign sel_wb_redir = wb_excp_ertn | wb_crmd_tlb_cacop;
 assign sel_br       = ~ sel_wb_redir & pc_redirected;
@@ -806,14 +859,14 @@ assign id_fill_excp_0 = if_excp_cause;
 assign id_fill_pc_1   = {pc_0[IF][31:6], pc_0[IF][5:0] + 6'h4};
 assign id_fill_inst_1 = inst_rdata_1;
 assign id_fill_excp_1 = 13'h0;
-assign id_fill_pred_0 = if_pred_0;
-assign id_fill_pred_1 = if_pred_1;
-assign id_fill_bht_0  = if_bht_0;
-assign id_fill_bht_1  = if_bht_1;
-assign id_fill_bht_idx_0 = if_bht_idx_0;
-assign id_fill_bht_idx_1 = if_bht_idx_1;
-assign id_fill_ptgt_0 = if_tgt_0;
-assign id_fill_ptgt_1 = if_tgt_1;
+assign id_fill_pred_0 = if_pred_0_eff;
+assign id_fill_pred_1 = if_pred_1_eff;
+assign id_fill_bht_0  = if_bht_0_eff;
+assign id_fill_bht_1  = if_bht_1_eff;
+assign id_fill_bht_idx_0 = if_bht_idx_0_eff;
+assign id_fill_bht_idx_1 = if_bht_idx_1_eff;
+assign id_fill_ptgt_0 = if_tgt_0_eff;
+assign id_fill_ptgt_1 = if_tgt_1_eff;
 
 // slot next_valid: everything from id_tail up is the freed tail, filled with
 // the fetched pair (the second half may be the bubble)
