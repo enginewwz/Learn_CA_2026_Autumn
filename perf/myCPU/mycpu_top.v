@@ -526,7 +526,7 @@ always @(posedge clk) begin
         br_pend_tgt   <= br_miss_id_1 ? br_redir_pc_id_1 : br_redir_pc_id_0;
         br_pend_1     <= br_miss_id_1;
         br_pend_took  <= br_miss_id_1 ? id_issue_1 : id_issue_0;
-        br_pend_shift <= br_miss_id_1 ? id_issue_0 : 1'b1;
+        br_pend_shift <= br_miss_id_1 ? (id_issue_0 | id_inject) : 1'b1;
     end
 end
 
