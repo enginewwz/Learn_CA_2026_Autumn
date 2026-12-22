@@ -60,8 +60,9 @@ if {[llength $ClkPll]} {
 # this script deletes at the top.  Regenerate them as blk_mem_gen 8.4:
 #   inst_ram :  64 x 512, single port,      WRITE_FIRST (64B icache line)
 #   tagvd64  :  64 x  22, single port,      NO_CHANGE   (icache tag + valid + dirty)
-#   data_ram : 256 x  32, pseudo dual port, NO_CHANGE   (16B dcache data bank)
-#   tagvd    : 256 x  22, pseudo dual port, NO_CHANGE   (dcache tag + valid + dirty)
+#   data_ram :  64 x 512, pseudo dual port, NO_CHANGE   (64B dcache line,
+#              byte-write enable so a store updates only its 4-byte word)
+#   tagvd    :  64 x  22, pseudo dual port, NO_CHANGE   (dcache tag + valid + dirty)
 #
 # The two dcache RAMs are *pseudo dual port* (= Vivado's Simple_Dual_Port_RAM):
 # a write port A plus a read port B, so dcache.v can write a store hit in the
@@ -70,10 +71,11 @@ if {[llength $ClkPll]} {
 # write-first path to port B and dcache.v bypasses the store data itself, so do
 # NOT enable any write-through option here.
 #   single port : clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0], douta[W-1:0]
-#   pseudo dual : clka, ena, wea[0:0], addra[A-1:0], dina[W-1:0],
+#   pseudo dual : clka, ena, wea[B-1:0] (byte enables for data_ram),
+#                 addra[A-1:0], dina[W-1:0],
 #                 clkb, enb, addrb[A-1:0], doutb[W-1:0]
-# (addra/addrb are 6 bits for the icache RAMs -- 64 sets -- and 8 for the dcache
-# RAMs; clkb is tied to clk in dcache.v, the two ports are not independent)
+# (addra/addrb are 6 bits for both caches -- 64 sets -- and clkb is tied to clk
+# in dcache.v, the two ports are not independent)
 # local_testbench/cache_ram_sim.v is the iverilog stand-in for the same
 # contract.
 #
@@ -90,12 +92,14 @@ proc make_cache_ram {name width depth mode ports} {
     }
     create_ip -name blk_mem_gen -vendor xilinx.com -library ip -version 8.4 \
               -module_name $name
+    set ByteWE false
+    if {$name eq "data_ram"} { set ByteWE true }
     set Common [list \
         CONFIG.PRIM_type_to_Implement {BRAM} \
         CONFIG.Write_Width_A $width \
         CONFIG.Write_Depth_A $depth \
         CONFIG.Enable_A {Use_ENA_Pin} \
-        CONFIG.Use_Byte_Write_Enable {false} \
+        CONFIG.Use_Byte_Write_Enable $ByteWE \
         CONFIG.Enable_32bit_Address {false} \
         CONFIG.Load_Init_File {false} \
     ]
@@ -126,8 +130,8 @@ proc make_cache_ram {name width depth mode ports} {
 
 make_cache_ram inst_ram 512  64 WRITE_FIRST sp
 make_cache_ram tagvd64   22  64 NO_CHANGE   sp
-make_cache_ram data_ram  32 256 NO_CHANGE   sdp
-make_cache_ram tagvd     22 256 NO_CHANGE   sdp
+make_cache_ram data_ram 512  64 NO_CHANGE   sdp
+make_cache_ram tagvd     22  64 NO_CHANGE   sdp
 make_cache_ram btb_tgt   30 512 NO_CHANGE   sdp
 make_cache_ram btb_tag   22 512 NO_CHANGE   sdp
 make_cache_ram bht        2 2048 NO_CHANGE  sdp
