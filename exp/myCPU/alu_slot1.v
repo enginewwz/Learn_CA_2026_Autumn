@@ -1,4 +1,4 @@
-// slot 1 ALU: alu / mul only.  It never drives a load-store address, so it has
+// slot 1 ALU: ALU / mul path.  It never drives a load-store address, so it has
 // no early low-half output -- that port lives in alu_slot0 only.
 module alu_slot1(
   input  wire [11:0] alu_op,
