@@ -1442,6 +1442,13 @@ assign bp_wr_bht_id   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
 // is computed inside bp from wr_en & wr_type & wr_is_br.
 assign bp_wr_bht_idx_id = bp_wr_s0 ? bht_idx_id_0 : bht_idx_id_1;
 assign bp_wr_taken_id   = bp_wr_s0 ? br_taken_id_0 : br_taken_id_1;
+// Early (resolution-cycle) loop-predictor update.  Only conditional branches
+// resolve into this port; at most one conditional branch resolves per cycle.
+wire   bp_lp_upd_en_id  = (id_br_resolve_0 & id_br_cond_0)
+                        | (id_br_resolve_1 & id_br_cond_1);
+wire [31:0] bp_lp_pc_id = (id_br_resolve_0 & id_br_cond_0) ? pc_0[ID] : pc_1[ID];
+wire [31:0] bp_lp_tgt_id= (id_br_resolve_0 & id_br_cond_0) ? br_target_id_0 : br_target_id_1;
+wire        bp_lp_taken_id = (id_br_resolve_0 & id_br_cond_0) ? br_taken_id_0 : br_taken_id_1;
 
 // Delay the predictor write by one cycle.  The fields are captured here in
 // the resolution cycle; the next cycle they drive bp's write port.  A new
@@ -1482,7 +1489,11 @@ bp u_bp(
     .wr_target (bp_wr_tgt_reg           ),
     .wr_bht    (bp_wr_bht_reg           ),
     .wr_bht_idx(bp_wr_bht_idx_reg       ),
-    .wr_taken  (bp_wr_taken_reg         )
+    .wr_taken  (bp_wr_taken_reg         ),
+    .lp_upd_en (bp_lp_upd_en_id         ),
+    .lp_upd_pc (bp_lp_pc_id             ),
+    .lp_upd_target(bp_lp_tgt_id         ),
+    .lp_upd_taken  (bp_lp_taken_id       )
 );
 
 
@@ -1490,11 +1501,17 @@ bp u_bp(
 // ID: forwarding (MEM slot 0 / slot 1 -> ID)
 // ===========================================================================
 // fw_valid_mem_*: this MEM slot holds a result that is ready to be handed to
-// ID.  Only a plain ALU result qualifies: a load needs its data, mul/div
-// results are only selected at the MEM/WB edge, and a CSR write goes through
-// the dedicated RF port (the CSR instruction serializes issue).
-assign fw_valid_mem_0 = ~ mem_en_0 & ~ csr_ctl_0[MEM][CSR_WB] & ~ mul_pos_0 & ~ div_pos_0;
-assign fw_data_mem_0  = alu_result_mem_0;
+// ID.  A plain ALU result is always ready.  A load that is finishing a
+// cache/uncached access this cycle already has its value (mem_result)
+// combinationally, so expose it to ID one cycle earlier than the MEM/WB
+// register and remove the load-use bubble on hits; `mem_pending` still holds
+// the consumer while the load misses / is aborted.  mul/div results are only
+// selected at the MEM/WB edge, and a CSR write goes through the dedicated RF
+// port (the CSR instruction serializes issue).
+wire fw_load_ready_0 = res_from_mem_0 & ~ mem_we_0 & ~ mem_pending & ~ mem_excp_0;
+assign fw_valid_mem_0 = (~ mem_en_0 | fw_load_ready_0)
+                      & ~ csr_ctl_0[MEM][CSR_WB] & ~ mul_pos_0 & ~ div_pos_0;
+assign fw_data_mem_0  = res_from_mem_0 ? mem_result : alu_result_mem_0;
 assign fw_valid_mem_1 = ~ mul_pos_1;            // slot 1 is ALU/branch or mul
 assign fw_data_mem_1  = alu_result_mem_1;
 

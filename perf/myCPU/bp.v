@@ -67,7 +67,11 @@ module bp(
     input  wire [31:0] wr_target,
     input  wire [ 1:0] wr_bht,      // the new counter of wr_pc
     input  wire [11:0] wr_bht_idx,  // the gshare index that was read at fetch
-    input  wire        wr_taken     // real direction of the conditional branch
+    input  wire        wr_taken,    // real direction of the conditional branch
+    input  wire        lp_upd_en,   // conditional branch resolved in ID (early LPT update)
+    input  wire [31:0] lp_upd_pc,
+    input  wire [31:0] lp_upd_target,
+    input  wire        lp_upd_taken
 );
 
 localparam TAG_W = 20;              // va[31:12]
@@ -117,6 +121,99 @@ always @(posedge clk) begin
     if (reset)           ghr <= 12'b0;
     else if (bht_ghr_en) ghr <= {ghr[10:0], wr_taken};
 end
+
+// ---------------------------------------------------------------------------
+// Loop-exit predictor for backward conditional branches.
+//
+// A small fully tagged table is indexed by PC.  For each backward conditional
+// branch it remembers how many consecutive taken executions have been seen
+// (cnt) and the learned loop trip count (trip).  Once a trip count is known,
+// the loop predictor supplies the direction (taken while cnt+1 < trip,
+// not-taken when cnt+1 reaches trip); before that, or for branches that are
+// not backward conditional, gshare still decides.  The table is updated from
+// the actual resolution outcome; no pipeline metadata is needed.
+//
+// Entry: {unused-valid, tag[4:0], cnt[3:0], trip[3:0]}
+//   valid lives in the separate lpt_valid vector (reset to 0)
+//   index = (pc[11:2] ^ pc[15:12]) for 1024 entries, tag = pc[15:12]
+// ---------------------------------------------------------------------------
+reg [13:0] lpt [0:1023];
+// Valid bits are separate so reset does not have to clear the whole data array.
+reg [1023:0] lpt_valid;
+wire [31:0] preif_va4_full = preif_va + 32'd4;
+reg  [13:0] lpt_ent0_r, lpt_ent1_r;
+reg  [11:0] lpt_lo0_r, lpt_lo1_r;
+wire [ 4:0] lpt_wtag = {1'b0, lp_upd_pc[15:12]};
+// Hash the 4 KB page bits into the index: a plain PC[11:2] index makes
+// branches at the same 4 KB offset in different pages evict each other.
+wire [ 9:0] lpt_widx = lp_upd_pc[11:2] ^ {6'b0, lp_upd_pc[15:12]};
+wire [ 9:0] lpt_idx0 = preif_va     [11:2] ^ {6'b0, preif_va     [15:12]};
+wire [ 9:0] lpt_idx1 = preif_va4_full[11:2] ^ {6'b0, preif_va4_full[15:12]};
+wire [13:0] lpt_old  = lpt[lpt_widx];
+wire        lpt_old_v = lpt_valid[lpt_widx];
+wire        lpt_wr_en = lp_upd_en & (lp_upd_target < lp_upd_pc);
+reg         lpt_v0_r, lpt_v1_r;
+
+always @(posedge clk) begin
+    if (reset) lpt_valid <= 1024'b0;
+    else if (lpt_wr_en) lpt_valid[lpt_widx] <= 1'b1;
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        lpt_ent0_r <= 14'b0;
+        lpt_ent1_r <= 14'b0;
+        lpt_lo0_r  <= 12'b0;
+        lpt_lo1_r  <= 12'b0;
+        lpt_v0_r   <= 1'b0;
+        lpt_v1_r   <= 1'b0;
+    end
+    else begin
+        lpt_ent0_r <= lpt[lpt_idx0];
+        lpt_ent1_r <= lpt[lpt_idx1];
+        lpt_lo0_r  <= preif_va     [11:0];
+        lpt_lo1_r  <= preif_va4_full[11:0];
+        lpt_v0_r   <= lpt_valid[lpt_idx0];
+        lpt_v1_r   <= lpt_valid[lpt_idx1];
+    end
+end
+
+always @(posedge clk) begin
+    if (lpt_wr_en) begin
+        if (lpt_old_v && (lpt_old[12:8] == lpt_wtag)) begin
+            if (lp_upd_taken) begin
+                if ((lpt_old[3:0] != 4'd0) && (lpt_old[7:4] + 4'd1 >= lpt_old[3:0]))
+                    lpt[lpt_widx] <= {1'b1, lpt_wtag, lpt_old[7:4] + 4'd1, 4'd0};
+                else
+                    lpt[lpt_widx] <= {1'b1, lpt_wtag,
+                                        (lpt_old[7:4] == 4'hf) ? 4'hf : lpt_old[7:4] + 4'd1,
+                                        lpt_old[3:0]};
+            end else begin
+                lpt[lpt_widx] <= {1'b1, lpt_wtag, 4'd0,
+                                    (lpt_old[7:4] == 4'hf) ? 4'hf : lpt_old[7:4] + 4'd1};
+            end
+        end else begin
+            lpt[lpt_widx] <= {1'b1, lpt_wtag,
+                                (lp_upd_taken ? 4'd1 : 4'd0),
+                                (lp_upd_taken ? 4'd0 : 4'd1)};
+        end
+    end
+end
+
+wire [4:0] lpt_tag0 = {1'b0, rd_va_hi_r[3:0]};
+wire [4:0] lpt_tag1 = {1'b0, rd_va_hi_r[3:0]};
+wire [31:0] lpt_pc0 = {rd_va_hi_r, lpt_lo0_r};
+wire [31:0] lpt_pc1 = {rd_va_hi_r, lpt_lo1_r};
+wire lpt_back0 = (tgt_0 < lpt_pc0);
+wire lpt_back1 = (tgt_1 < lpt_pc1);
+wire lpt_use0 = allow_r & hit_pc  & (tt_pc [1:0] == TYPE_COND)
+              & lpt_v0_r & (lpt_ent0_r[12:8] == lpt_tag0) & lpt_back0
+              & (lpt_ent0_r[3:0] != 4'd0);
+wire lpt_use1 = allow_r & hit_pc4 & (tt_pc4[1:0] == TYPE_COND)
+              & lpt_v1_r & (lpt_ent1_r[12:8] == lpt_tag1) & lpt_back1
+              & (lpt_ent1_r[3:0] != 4'd0);
+wire lpt_exit0 = lpt_use0 & ({1'b0, lpt_ent0_r[7:4]} + 5'd1 >= {1'b0, lpt_ent0_r[3:0]});
+wire lpt_exit1 = lpt_use1 & ({1'b0, lpt_ent1_r[7:4]} + 5'd1 >= {1'b0, lpt_ent1_r[3:0]});
 
 // gshare indices of the two words.  va and va + 4 have opposite bit 2, so
 // their index LSBs differ and the two lookups land in different banks even
@@ -247,8 +344,10 @@ assign bht_idx_1 = bht_idx_1_r;
 
 // conditional branch: the counter MSB is the direction; unconditional,
 // call and return are always taken
-assign pred[0] = allow_r & hit_pc  & ((tt_pc [1:0] == TYPE_COND) ? bht_0[1] : 1'b1);
-assign pred[1] = allow_r & hit_pc4 & ((tt_pc4[1:0] == TYPE_COND) ? bht_1[1] : 1'b1);
+assign pred[0] = allow_r & hit_pc  & ((tt_pc [1:0] == TYPE_COND)
+                                        ? (lpt_use0 ? ~lpt_exit0 : bht_0[1]) : 1'b1);
+assign pred[1] = allow_r & hit_pc4 & ((tt_pc4[1:0] == TYPE_COND)
+                                        ? (lpt_use1 ? ~lpt_exit1 : bht_1[1]) : 1'b1);
 
 // BHT write: use the saved index of the fetch, because the GHR may have
 // advanced since then.  Bank is the index LSB, address is index[11:1].
