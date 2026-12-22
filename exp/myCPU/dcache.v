@@ -17,7 +17,7 @@ module dcache(
     input  wire         lookup,         // 1: also read the other banks -> full line
     output wire         lookup_d,       // d bit of that line
     output wire [31:0]  lookup_pa,      // {tag, index, 4'b0}
-    output wire [511:0] lookup_line,    // 64B line
+    output wire [127:0] lookup_line,    // {w12, w8, w4, w0}
 
     // write
     input  wire         write_req,
@@ -31,16 +31,16 @@ module dcache(
     // refill
     input  wire         refill_we,
     input  wire         refill_dirty,   // d bit stored with the line
-    input  wire [511:0] refill_data
+    input  wire [127:0] refill_data
 );
 
-wire [ 5:0] index;
-wire [ 5:0] write_index;
-wire [ 3:0] write_word;
+wire [ 7:0] index;
+wire [ 7:0] write_index;
+wire [ 1:0] write_bank;
 wire hit_way [1:0];
 wire tag_we_way [1:0];
 
-wire [511:0] rdata_way_line [1:0];
+wire [127:0] rdata_way_line [1:0];
 wire [31:0]  rdata_way_word [1:0];
 wire [21:0]  rtagvd_way [1:0];
 wire [19:0]  rtagvd_tag [1:0];
@@ -57,40 +57,42 @@ wire [21:0] write_tagvd_data;
 
 wire [21:0] wtagvd_data;
 
-wire [ 5:0] last_index;
-reg [ 63:0] lru_table;
+wire [ 7:0] last_index;
+reg [255:0] lru_table;
 // FPGA: no reset on the table; the power-up value is the configuration bit
 // instead.  It must still be defined for 4-state simulation.
-initial lru_table = 64'b0;
+initial lru_table = 256'b0;
 
 reg  [11:0] last_va;
 reg  [19:0] lookup_tag;  // tag of the line the lookup read out
 reg         lru_r;
 
 // read / write of the same entry in the same cycle case
-wire        rw_same_index, rw_same_word, bypass_rw_same_index;
+wire        rw_same_index, rw_same_bank, bypass_rw_same_index;
 wire        bypass_way [1:0], bypass_word [1:0];
 reg         bypass_way_reg [1:0], bypass_word_reg [1:0];
 reg  [31:0] bypass_data_reg;
 
 // read port enables, write port enables
-wire        need_d_we, tag_read, data_read_en;
+wire        need_d_we, tag_read;
+wire [ 3:0] rd_bank, rd_en;
 wire        wr_way [1:0], wr_tag_way [1:0];
-wire [63:0] line_bwe [1:0];
-wire [511:0] line_din [1:0];
+wire [ 3:0] wr_bank_way [1:0];
+wire [ 3:0] bank_we [1:0];
+wire [127:0] bank_din;
 
-wire [ 3:0] rword_offset;
+wire [ 1:0] rword_offset;
 
 wire        lookup_sel_wire;
 reg         lookup_sel_reg;
 
-assign index       = va[11:6];
-assign write_index = write_va[11:6];
-assign write_word  = write_va[5:2];
-assign last_index  = last_va[11:6];
+assign index       = va[11:4];
+assign write_index = write_va[11:4];
+assign write_bank  = write_va[3:2];
+assign last_index  = last_va[11:4];
 
 assign rw_same_index = (index == write_index);
-assign rw_same_word  = (va[5:2] == write_word);
+assign rw_same_bank  = (va[3:2] == write_bank);
 assign need_d_we  = ~ rtagvd_d[hit_way[1]];
 
 // A store hit and the next access's lookup are in the same cycle (the lookup
@@ -100,35 +102,34 @@ assign need_d_we  = ~ rtagvd_d[hit_way[1]];
 assign bypass_rw_same_index  = read_req & write_req & rw_same_index;
 assign bypass_way[0]  = bypass_rw_same_index & wr_tag_way[0];
 assign bypass_way[1]  = bypass_rw_same_index & wr_tag_way[1];
-assign bypass_word[0] = bypass_rw_same_index & rw_same_word & wr_way[0];
-assign bypass_word[1] = bypass_rw_same_index & rw_same_word & wr_way[1];
+assign bypass_word[0] = bypass_rw_same_index & rw_same_bank & wr_way[0];
+assign bypass_word[1] = bypass_rw_same_index & rw_same_bank & wr_way[1];
 
-// A line lives in exactly one way: a lookup hits at most one way and a refill
-// only writes the LRU way of a miss.  A store is written on the response cycle
-// of its own lookup, so the way is simply the hit way held by the tag compare
-// (hit_way[1]); read_data may key off hit_way[0].
+// bank select.  A line lives in exactly one way: a lookup hits at most one way
+// and a refill only writes the LRU way of a miss.  A store is written on the
+// response cycle of its own lookup, so the way is simply the hit way held by
+// the tag compare (hit_way[1]); read_data may key off hit_way[0].
+assign rd_bank        = 4'b0001 << va[3:2];
 assign wr_way[0]      = write_req & ~ hit_way[1];
 assign wr_way[1]      = write_req &   hit_way[1];
 assign wr_tag_way[0]  = wr_way[0] & need_d_we;  // d already set -> no tag write
 assign wr_tag_way[1]  = wr_way[1] & need_d_we;
+assign wr_bank_way[0] = {4{wr_way[0]}} & (4'b0001 << write_bank);
+assign wr_bank_way[1] = {4{wr_way[1]}} & (4'b0001 << write_bank);
+
 // port B (read): the lookup of the next access, or the full line a miss /
-// cacop needs for its write-back.  A line is one 64B-wide SDP RAM per way.
-assign data_read_en = read_req | lookup;
+// cacop needs for its write-back
+assign rd_en  = lookup ? 4'b1111 : (read_req ? rd_bank : 4'b0000);
 assign tag_read = read_req | lookup;
 
-// port A (write): the store hit or a refill (whole line); cacop only touches
-// the tag RAM.  The data RAM has byte-write enable so a store only writes its
-// own 4-byte word lane and leaves the other words of the line untouched.
-wire [63:0] store_bwe = 64'h0000_0000_0000_000f << (write_word * 4);
-assign line_bwe[0] = refill_we_way[0] ? 64'hffff_ffff_ffff_ffff
-                   : wr_way[0]       ? store_bwe : 64'b0;
-assign line_bwe[1] = refill_we_way[1] ? 64'hffff_ffff_ffff_ffff
-                   : wr_way[1]       ? store_bwe : 64'b0;
-assign line_din[0] = refill_we_way[0] ? refill_data : {16{write_data}};
-assign line_din[1] = refill_we_way[1] ? refill_data : {16{write_data}};
+// port A (write): the store hit, a refill (whole line) or a cacop invalidate
+assign bank_we[0] = refill_we_way[0] ? 4'b1111 : wr_bank_way[0];
+assign bank_we[1] = refill_we_way[1] ? 4'b1111 : wr_bank_way[1];
+
+assign bank_din = write_req ? {4{write_data}} : refill_data;
 
 // word select: only the read bank is fresh, pick it with last_va[3:2]
-assign rword_offset = last_va[5:2];
+assign rword_offset = last_va[3:2];
 assign rdata_way_word[0] = bypass_word_reg[0] ? bypass_data_reg
                                               : rdata_way_line[0][rword_offset * 32 +: 32];
 assign rdata_way_word[1] = bypass_word_reg[1] ? bypass_data_reg
@@ -159,7 +160,7 @@ assign wtagvd_data = refill_we ? refill_tagvd_data
                    : write_req ? write_tagvd_data
                    :             cacop_tagvd_data;
 
-// lru_table[i] is a 64:1 mux; the refill way uses the copy registered with the
+// lru_table[i] is a 256:1 mux; the refill way uses the copy registered with the
 // lookup (below), so the way/RAM enable does not wait for that mux
 assign refill_we_way[0] = refill_we & ~ lru_r;
 assign refill_we_way[1] = refill_we &   lru_r;
@@ -217,11 +218,11 @@ always @(posedge clk) begin
     if (lookup) lookup_tag <= lookup_sel_wire ? rtagvd_tag[1] : rtagvd_tag[0];
 end
 
-assign lookup_pa   = {lookup_tag, last_index, 6'b0};
+assign lookup_pa   = {lookup_tag, last_index, 4'b0};
 assign lookup_line = lookup_sel_reg ? rdata_way_line[1] : rdata_way_line[0];
 
-// RAM instances: simple dual port, clka/ena/wea/addra/dina write, clkb = clk
-// with enb/addrb/doutb read.  Both caches now use 64 sets x 64B lines.
+// RAM instances: pseudo dual port, clka/ena/wea/addra/dina write, clkb = clk
+// with enb/addrb/doutb read
 tagvd u_tagvd_way0(
     .clka  (clk                       ),
     .ena   (1'b1                      ),
@@ -234,16 +235,49 @@ tagvd u_tagvd_way0(
     .doutb (rtagvd_way[0]             )
 );
 
-data_ram u_way0_data(
+data_ram u_way0_w0 (
     .clka (clk                        ),
     .ena  (1'b1                       ),
-    .wea  (line_bwe[0]                ),
+    .wea  (bank_we[0][0]              ),
     .addra(write_index                ),
-    .dina (line_din[0]                ),
+    .dina (bank_din[ 31:  0]          ),
     .clkb (clk                        ),
-    .enb  (data_read_en               ),
+    .enb  (rd_en[0]                   ),
     .addrb(index                      ),
-    .doutb(rdata_way_line[0]          )
+    .doutb(rdata_way_line[0][ 31:  0] )
+);
+data_ram u_way0_w4 (
+    .clka (clk                        ),
+    .ena  (1'b1                       ),
+    .wea  (bank_we[0][1]              ),
+    .addra(write_index                ),
+    .dina (bank_din[ 63: 32]          ),
+    .clkb (clk                        ),
+    .enb  (rd_en[1]                   ),
+    .addrb(index                      ),
+    .doutb(rdata_way_line[0][ 63: 32] )
+);
+data_ram u_way0_w8 (
+    .clka (clk                        ),
+    .ena  (1'b1                       ),
+    .wea  (bank_we[0][2]              ),
+    .addra(write_index                ),
+    .dina (bank_din[ 95: 64]          ),
+    .clkb (clk                        ),
+    .enb  (rd_en[2]                   ),
+    .addrb(index                      ),
+    .doutb(rdata_way_line[0][ 95: 64] )
+);
+data_ram u_way0_w12(
+    .clka (clk                        ),
+    .ena  (1'b1                       ),
+    .wea  (bank_we[0][3]              ),
+    .addra(write_index                ),
+    .dina (bank_din[127: 96]          ),
+    .clkb (clk                        ),
+    .enb  (rd_en[3]                   ),
+    .addrb(index                      ),
+    .doutb(rdata_way_line[0][127: 96] )
 );
 
 tagvd u_tagvd_way1(
@@ -258,16 +292,49 @@ tagvd u_tagvd_way1(
     .doutb (rtagvd_way[1]             )
 );
 
-data_ram u_way1_data(
+data_ram u_way1_w0 (
     .clka (clk                        ),
     .ena  (1'b1                       ),
-    .wea  (line_bwe[1]                ),
+    .wea  (bank_we[1][0]              ),
     .addra(write_index                ),
-    .dina (line_din[1]                ),
+    .dina (bank_din[ 31:  0]          ),
     .clkb (clk                        ),
-    .enb  (data_read_en               ),
+    .enb  (rd_en[0]                   ),
     .addrb(index                      ),
-    .doutb(rdata_way_line[1]          )
+    .doutb(rdata_way_line[1][ 31:  0] )
+);
+data_ram u_way1_w4 (
+    .clka (clk                        ),
+    .ena  (1'b1                       ),
+    .wea  (bank_we[1][1]              ),
+    .addra(write_index                ),
+    .dina (bank_din[ 63: 32]          ),
+    .clkb (clk                        ),
+    .enb  (rd_en[1]                   ),
+    .addrb(index                      ),
+    .doutb(rdata_way_line[1][ 63: 32] )
+);
+data_ram u_way1_w8 (
+    .clka (clk                        ),
+    .ena  (1'b1                       ),
+    .wea  (bank_we[1][2]              ),
+    .addra(write_index                ),
+    .dina (bank_din[ 95: 64]          ),
+    .clkb (clk                        ),
+    .enb  (rd_en[2]                   ),
+    .addrb(index                      ),
+    .doutb(rdata_way_line[1][ 95: 64] )
+);
+data_ram u_way1_w12(
+    .clka (clk                        ),
+    .ena  (1'b1                       ),
+    .wea  (bank_we[1][3]              ),
+    .addra(write_index                ),
+    .dina  (bank_din[127: 96]         ),
+    .clkb (clk                        ),
+    .enb  (rd_en[3]                   ),
+    .addrb(index                      ),
+    .doutb(rdata_way_line[1][127: 96] )
 );
 
 endmodule

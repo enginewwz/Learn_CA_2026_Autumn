@@ -258,6 +258,8 @@ wire        br_miss_id_1;
 wire [31:0] br_redir_pc_id_1;
 wire        slot1_br_ok;
 wire        slot0_mem_mem, mem_waw_pair, slot1_mem_early, slot1_advance;
+wire        waw_pair_advance;
+reg         waw_kill_0_mem, waw_kill_0_wb;
 // slot-1 branch update (resolved in ID, predictor write captured now and
 // applied one cycle later)
 wire        id_br_cond_1, id_br_resolve_1;
@@ -333,7 +335,7 @@ wire [31:0] mem_redirect_tgt;
 // WB
 wire [31:0] result_mem_0, result_mem_1;
 reg  [31:0] result_wb_0, result_wb_1;
-wire        rf_we_0, rf_we_1, rf_we_csr;
+wire        rf_we_0_arch, rf_we_0, rf_we_1, rf_we_csr;
 wire [ 4:0] rf_waddr_0, rf_waddr_1;
 wire [31:0] rf_wdata_0, rf_wdata_1, rf_wdata_csr;
 reg         wb_excp_ertn, wb_excp, wb_ertn, wb_crmd_tlb_cacop;
@@ -583,18 +585,45 @@ assign id_issue_1 = cur_valid_1[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & id_issu
 // Only when the MEM slot 0 is a load/store may lane 1 run ahead: either the
 // paired slot 1 is drained to WB while slot 0 is still waiting in MEM, or an
 // independent ALU-only ID slot 0 is injected into the free lane 1.  An older
-// exception, a WAW with the waiting load, and any redirect flush all stop it.
+// exception and any redirect flush stop it; a WAW with the waiting load is
+// allowed and sets the kill bit that suppresses the older RF write.
 assign slot0_mem_mem = cur_valid_0[MEM] & mem_en_0;
 assign mem_waw_pair  = gr_we_0[MEM] & gr_we_1[MEM]
                      & (dest_0[MEM] != 5'd0) & (dest_0[MEM] == dest_1[MEM]);
 assign slot1_mem_early = DUAL_EN & slot0_mem_mem & ~ mem_excp_0
-                       & ~ mem_waw_pair & ~ flush[MEM] & ~ wb_flush;
+                       & ~ flush[MEM] & ~ wb_flush;
 assign slot1_advance = cur_valid_1[MEM] & (allow[MEM] | slot1_mem_early);
+
+// A younger WAW is allowed to pass the waiting slot-0 memory instruction.  Once
+// it leaves MEM (either alone as an early advance, or together with the memory
+// instruction when allow[MEM] is set), the older memory instruction's physical
+// RF write must be suppressed.  The old value is still reported through the CQ
+// so difftest/trace keeps the architectural write order.
+assign waw_pair_advance = slot0_mem_mem & mem_waw_pair & slot1_advance
+                        & ~ mem_excp_0;
+
+always @(posedge clk) begin
+    if (reset | flush[MEM])
+        waw_kill_0_mem <= 1'b0;
+    else if (allow[MEM])
+        waw_kill_0_mem <= 1'b0;
+    else if (waw_pair_advance)
+        waw_kill_0_mem <= 1'b1;
+end
+
+always @(posedge clk) begin
+    if (reset)
+        waw_kill_0_wb <= 1'b0;
+    else
+        waw_kill_0_wb <= (waw_kill_0_mem
+                          | (waw_pair_advance & allow[MEM]))
+                         & ~ flush[MEM];
+end
 
 // An ALU-only slot 0 may bypass a stalled MEM load/store through the free
 // lane 1.  It must not be exceptional (including interrupts) and must not
-// depend on the waiting load.  A WAW against the waiting load is handled by
-// mem_waw_pair at MEM: the injected instruction simply waits there.
+// depend on the waiting load.  A WAW against the waiting load reaches MEM lane
+// 1 and then kills the older load's RF write when it passes it.
 assign id_alu_only_0 = (| id_alu_op_0) & ~ id_br_is_0 & ~ id_csr_block_0
                      & ~ id_mem_en_0 & ~ (| id_md_op_0) & ~ id_excp_cause_0;
 assign id_inject = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ csr_ser_busy
@@ -1404,7 +1433,8 @@ end
 assign id_fw1_hit_mem_slot1_0 = valid_1[MEM] & gr_we_1[MEM] & id_src1_used_0
                        & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_1[MEM]);
 assign id_fw1_hit_mem_slot0_0 = valid_0[MEM] & gr_we_0[MEM] & id_src1_used_0
-                       & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_0[MEM]);
+                       & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_0[MEM])
+                       & ~ waw_kill_0_mem;
 
 assign id_fw1_sel_mem_slot1_0 = id_fw1_hit_mem_slot1_0;
 assign id_fw1_sel_mem_slot0_0 = ~ id_fw1_hit_mem_slot1_0 &   id_fw1_hit_mem_slot0_0;
@@ -1420,7 +1450,8 @@ assign id_fw1_data_0   = ({32{id_fw1_sel_mem_slot1_0}} & fw_data_mem_1) |
 assign id_fw2_hit_mem_slot1_0 = valid_1[MEM] & gr_we_1[MEM] & id_src2_used_0
                        & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == dest_1[MEM]);
 assign id_fw2_hit_mem_slot0_0 = valid_0[MEM] & gr_we_0[MEM] & id_src2_used_0
-                       & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == dest_0[MEM]);
+                       & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == dest_0[MEM])
+                       & ~ waw_kill_0_mem;
 
 assign id_fw2_sel_mem_slot1_0 = id_fw2_hit_mem_slot1_0;
 assign id_fw2_sel_mem_slot0_0 = ~ id_fw2_hit_mem_slot1_0 &   id_fw2_hit_mem_slot0_0;
@@ -1440,7 +1471,8 @@ assign id_fw1_hit_id_slot0_1 = valid_0[ID] & id_gr_we_0 & id_src1_used_1
 assign id_fw1_hit_mem_slot1_1 = valid_1[MEM] & gr_we_1[MEM] & id_src1_used_1
                        & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_1[MEM]);
 assign id_fw1_hit_mem_slot0_1 = valid_0[MEM] & gr_we_0[MEM] & id_src1_used_1
-                       & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_0[MEM]);
+                       & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_0[MEM])
+                       & ~ waw_kill_0_mem;
 
 assign id_fw1_sel_id_slot0_1  = id_fw1_hit_id_slot0_1;
 assign id_fw1_sel_mem_slot1_1 = ~ id_fw1_hit_id_slot0_1  &   id_fw1_hit_mem_slot1_1;
@@ -1461,7 +1493,8 @@ assign id_fw2_hit_id_slot0_1 = valid_0[ID] & id_gr_we_0 & id_src2_used_1
 assign id_fw2_hit_mem_slot1_1 = valid_1[MEM] & gr_we_1[MEM] & id_src2_used_1
                        & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_1[MEM]);
 assign id_fw2_hit_mem_slot0_1 = valid_0[MEM] & gr_we_0[MEM] & id_src2_used_1
-                       & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_0[MEM]);
+                       & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_0[MEM])
+                       & ~ waw_kill_0_mem;
 
 assign id_fw2_sel_id_slot0_1  = id_fw2_hit_id_slot0_1;
 assign id_fw2_sel_mem_slot1_1 = ~ id_fw2_hit_id_slot0_1  &   id_fw2_hit_mem_slot1_1;
@@ -1767,8 +1800,10 @@ end
 // the ID branch compare, so rf_we must not depend on the flush vector (the
 // single-issue core keeps rf_we register-only for the same reason).  The values
 // are identical: cur_valid_1[WB] == valid_1[WB] & ~wb_flush.
-assign rf_we_0    = gr_we_0[WB] && valid_0[WB] && ~ csr_ctl_0[WB][CSR_EXCP]
-                  && ~ csr_ctl_0[WB][CSR_WB];
+assign rf_we_0_arch = gr_we_0[WB] && valid_0[WB] && ~ csr_ctl_0[WB][CSR_EXCP]
+                    && ~ csr_ctl_0[WB][CSR_WB];
+// Physical RF write: a younger WAW has already replaced the result.
+assign rf_we_0    = rf_we_0_arch && ~ waw_kill_0_wb;
 assign rf_waddr_0 = dest_0[WB];
 assign rf_wdata_0 = result_wb_0;
 
@@ -2221,7 +2256,9 @@ always @(posedge clk) begin
         // completion at WB, in any order
         if (cur_valid_0[WB]) begin
             cq_done[cq_idx_0_wb]  <= 1'b1;
-            cq_we[cq_idx_0_wb]    <= rf_we_0 | rf_we_csr;
+            // Keep the architectural write for trace/difftest even when the
+            // physical RF write was suppressed by a younger WAW.
+            cq_we[cq_idx_0_wb]    <= rf_we_0_arch | rf_we_csr;
             cq_wdata[cq_idx_0_wb] <= rf_we_csr ? rf_wdata_csr : rf_wdata_0;
         end
         if (cur_valid_1[WB]) begin
