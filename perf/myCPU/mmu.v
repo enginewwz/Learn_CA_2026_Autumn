@@ -116,6 +116,10 @@ reg  [stagecnt - 1:0] next_if_state, next_mem_state;
 // addresses
 wire [31:0] if_pa, mem_pa;
 wire [31:0] if_addr, mem_addr;
+// physical line address of the in-flight icache refill.  A branch redirect can
+// move pc_0[IF] while the refill is still in flight, but the line must still be
+// installed under the address that was originally requested.
+reg  [31:0] if_refill_addr;
 
 wire [11:0] ic_va;
 wire [19:0] ic_pt;
@@ -243,9 +247,10 @@ assign dc_cacop_hit_mode = cacop_op[1];
 //   lookup  : a request issued this cycle, the result is consumed next cycle
 //   read_use: the result of the request issued last cycle is consumed now
 assign ic_va = ic_cacop      ? mem_va       [11: 0]
-             : ic_refill_we  ? if_va        [11: 0] 
+             : ic_refill_we  ? if_refill_addr[11: 0]
                              : if_pre_addr  [11: 0];
 assign ic_pt = ic_cacop          ? mem_addr [31:12]         // tag compare of the cacop
+             : ic_refill_we      ? if_refill_addr[31:12]
                                  : if_addr  [31:12];
 
 // fetch: no result while an icache cacop owns the port / the fetch is uncached
@@ -334,6 +339,11 @@ assign bridge_if_req   = if_state[tlb_acc] & ~ if_abort
 // address (the bridge issues a single beat for those)
 assign bridge_if_addr  = if_direct ? if_addr : {if_addr[31:6], 6'b0};
 assign bridge_if_flush = if_abort;
+
+always @(posedge clk) begin
+    if (reset)                                  if_refill_addr <= 32'b0;
+    else if (bridge_if_req & ~ if_direct)       if_refill_addr <= if_addr;
+end
 
 assign bridge_data_req = (mem_state[tlb_acc] & mem_direct & ~ mem_abort & ~ mem_cacop) // uncached access
                        | (mem_state[tlb_acc] & ~ mem_abort & ~ mem_direct & ~ mem_cacop

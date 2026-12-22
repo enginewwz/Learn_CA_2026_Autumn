@@ -149,7 +149,12 @@ begin
     if(!debug_end && `CONFREG_OPEN_TRACE)
     begin
         if (|debug_wb_rf_we   && (debug_wb_rf_wnum   != 5'd0)) get_ref(0);
-        if (|debug_wb_rf_we_1 && (debug_wb_rf_wnum_1 != 5'd0)) get_ref(1);
+        // The reference trace ends with the END_PC writeback in slot 0.  A
+        // younger slot-1 instruction retiring in the same cycle is already
+        // past the end of the trace; do not consume the next (or a stale)
+        // reference for it.
+        if (|debug_wb_rf_we_1 && (debug_wb_rf_wnum_1 != 5'd0)
+            && (debug_wb_pc != `END_PC)) get_ref(1);
     end
 end
 
@@ -210,7 +215,8 @@ begin
     else if(!debug_end && `CONFREG_OPEN_TRACE)
     begin
         if (ref_wb_vld[0]) chk_wb(0, debug_wb_pc,   debug_wb_rf_wnum,   debug_wb_rf_wdata_v);
-        if (ref_wb_vld[1]) chk_wb(1, debug_wb_pc_1, debug_wb_rf_wnum_1, debug_wb_rf_wdata_v_1);
+        if (ref_wb_vld[1] && (debug_wb_pc != `END_PC))
+            chk_wb(1, debug_wb_pc_1, debug_wb_rf_wnum_1, debug_wb_rf_wdata_v_1);
     end
 end
 

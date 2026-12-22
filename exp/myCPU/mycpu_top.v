@@ -611,7 +611,23 @@ always @(posedge clk) begin
     end
     else begin
         allow_if_d <= allow[IF];
-        if (!allow[IF] && allow_if_d) begin
+        if (id_fill_seq) begin
+            // The refill streamer advances pc_0[IF] through the fill buffer
+            // and does not redirect on a BP target; allow[IF] is low and the
+            // BP lookup port is already following nextpc.  There is no valid
+            // prediction for these words.  Clear the hold as well so a
+            // prediction from before the miss cannot leak into the branch
+            // metadata or into nextpc/if_fetch_single after the stream.
+            if_pred_0_hold <= 1'b0;
+            if_pred_1_hold <= 1'b0;
+            if_bht_0_hold <= 2'b0;
+            if_bht_1_hold <= 2'b0;
+            if_bht_idx_0_hold <= 12'b0;
+            if_bht_idx_1_hold <= 12'b0;
+            if_tgt_0_hold <= 32'b0;
+            if_tgt_1_hold <= 32'b0;
+        end
+        else if (!allow[IF] && allow_if_d) begin
             if_pred_0_hold <= if_pred_0;
             if_pred_1_hold <= if_pred_1;
             if_bht_0_hold  <= if_bht_0;
@@ -859,14 +875,25 @@ assign id_fill_excp_0 = if_excp_cause;
 assign id_fill_pc_1   = {pc_0[IF][31:6], pc_0[IF][5:0] + 6'h4};
 assign id_fill_inst_1 = inst_rdata_1;
 assign id_fill_excp_1 = 13'h0;
-assign id_fill_pred_0 = if_pred_0_eff;
-assign id_fill_pred_1 = if_pred_1_eff;
-assign id_fill_bht_0  = if_bht_0_eff;
-assign id_fill_bht_1  = if_bht_1_eff;
-assign id_fill_bht_idx_0 = if_bht_idx_0_eff;
-assign id_fill_bht_idx_1 = if_bht_idx_1_eff;
-assign id_fill_ptgt_0 = if_tgt_0_eff;
-assign id_fill_ptgt_1 = if_tgt_1_eff;
+// A refill-streamed word is fetched sequentially from the fill buffer, not
+// through the pre-IF/BP fetch.  Its actual next fetch is the sequential word,
+// so the prediction carried to the branch unit must be 0.  If we used a taken
+// prediction here, a taken branch would resolve with miss=0 and the sequential
+// fall-through words already streamed would commit.
+//
+// The BHT/target metadata is dropped as well.  While streaming, the BP lookup
+// address is the speculative nextpc (and can be one word ahead during bubbles),
+// so it is not guaranteed to belong to the word being delivered; carrying it
+// could train the wrong BHT entry.  Normal fetches still carry their own
+// fetch-time metadata.
+assign id_fill_pred_0 = id_fill_seq ? 1'b0 : if_pred_0_eff;
+assign id_fill_pred_1 = id_fill_seq ? 1'b0 : if_pred_1_eff;
+assign id_fill_bht_0  = id_fill_seq ? 2'b0 : if_bht_0_eff;
+assign id_fill_bht_1  = id_fill_seq ? 2'b0 : if_bht_1_eff;
+assign id_fill_bht_idx_0 = id_fill_seq ? 12'b0 : if_bht_idx_0_eff;
+assign id_fill_bht_idx_1 = id_fill_seq ? 12'b0 : if_bht_idx_1_eff;
+assign id_fill_ptgt_0 = id_fill_seq ? 32'b0 : if_tgt_0_eff;
+assign id_fill_ptgt_1 = id_fill_seq ? 32'b0 : if_tgt_1_eff;
 
 // slot next_valid: everything from id_tail up is the freed tail, filled with
 // the fetched pair (the second half may be the bubble)

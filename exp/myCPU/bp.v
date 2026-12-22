@@ -236,9 +236,12 @@ assign tgt_1 = ((tt_pc4[1:0] == TYPE_RET) & ras_valid) ? {ras_top, 2'b00}
                                                         : {tgt_pc4, 2'b00};
 assign bht_0 = allow_r ? (bht_sel_r ? bht_bank1 : bht_bank0) : 2'b0;
 assign bht_1 = allow_r ? (bht_sel_r ? bht_bank0 : bht_bank1) : 2'b0;
-// The indices are metadata, not a prediction: keep them even when allow
-// gated the counter / prediction, so a branch that still enters ID (e.g. the
-// sequential refill path) can update the counter at its lookup index.
+// The indices are metadata, not a prediction: keep them available even when
+// allow gated the counter / prediction, because the normal fetch path still
+// carries the index that was read for that pair.  (The sequential-refill path
+// in mycpu_top deliberately zeroes these fields: its PC is advanced by the
+// streamer and the lookup address is not guaranteed to be aligned with the
+// word being delivered.)
 assign bht_idx_0 = bht_idx_0_r;
 assign bht_idx_1 = bht_idx_1_r;
 
