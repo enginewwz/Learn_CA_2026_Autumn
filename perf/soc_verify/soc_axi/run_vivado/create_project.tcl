@@ -34,11 +34,11 @@ foreach xci $IpXciList {
     read_ip $xci
 }
 
-# --- clocking: 18 ns CPU / 9 ns memory --------------------------------------
-# This is the 55.556 MHz / 111.111 MHz PLL pair that has been validated on
-# board.  clk_out1 (cpu_clk) = 55.556 MHz -> 18 ns, clk_out2 (timer_clk, also
-# mem_clk) = 111.111 MHz -> 9 ns.  The 100 MHz input and the 2:1 ratio are
-# unchanged; the PLL takes VCO=1000 MHz and divides by 18 / 9.
+# --- clocking: 18 ns core/memory, 9 ns timer --------------------------------
+# clk_out1 = core and memory (cpu_clk = mem_clk) = 55.556 MHz -> 18 ns;
+# clk_out2 = confreg timer = 111.111 MHz -> 9 ns.  The 2:1 ratio is no longer
+# the core/memory ratio (the core has a single clock domain); the timer keeps
+# its old rate so PERF_TIMER_HZ and the perf firmware stay valid.
 # Set the requested frequencies on the IP after read_ip, so the checked-in
 # .xci can stay generic and this script is the single source of truth for the
 # project clocking.
@@ -48,8 +48,8 @@ if {[llength $ClkPll]} {
         CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {55.556} \
         CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {111.111} \
     ] $ClkPll
-    puts "clk_pll: clk_out1 (cpu_clk) = 55.556 MHz / 18 ns"
-    puts "clk_pll: clk_out2 (timer_clk = mem_clk) = 111.111 MHz / 9 ns"
+    puts "clk_pll: clk_out1 (core = mem) = 55.556 MHz / 18 ns"
+    puts "clk_pll: clk_out2 (timer) = 111.111 MHz / 9 ns"
 } else {
     puts "WARNING: clk_pll IP not found; 18 ns / 9 ns clocking was not applied"
 }

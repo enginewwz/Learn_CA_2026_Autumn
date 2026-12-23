@@ -60,8 +60,8 @@ THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //1. if define SIMU_USE_PLL = 1, will use clk_pll to generate cpu_clk/timer_clk,
 //   and simulation will be very slow.
 //2. usually, please define SIMU_USE_PLL=0 to speed up simulation by assign
-//   cpu_clk/timer_clk = clk.
-//   at this time the PLL runs cpu_clk=55.556 MHz / timer_clk=111.111 MHz.
+//   cpu_clk=mem_clk=clk/2, timer_clk=clk.
+//   at this time core/mem = 55.556 MHz, timer = 111.111 MHz.
 `define SIMU_USE_PLL 0 //set 0 to speed up simulation
 
 module soc_lite_top #(parameter SIMULATION=1'b0)
@@ -94,18 +94,14 @@ wire [31:0] debug_wb_rf_wdata_1;
 
 //clk and resetn
 //
-// Two clock domains:
-//   cpu_clk 55.556 MHz : the core (mycpu_top minus its bridge)
-//   mem_clk 111.111 MHz: memory subsystem -- axi_wrap / crossbar / axi_ram /
-//                        confreg and the bridge inside mycpu_top, which is the
-//                        only block that straddles the two domains.  mem_clk is
-//                        exactly 2x cpu_clk so the bridge can move 2 AXI beats
-//                        per core cycle.
+// One core/memory clock domain:
+//   cpu_clk = mem_clk 55.556 MHz : core + AXI/memory subsystem
+//   timer_clk 111.111 MHz        : confreg timer (kept at the old perf rate so
+//                                  PERF_TIMER_HZ and the perf firmware/score
+//                                  arithmetic stay unchanged)
 //
-// In hardware both come out of the same clk_pll: CLKOUT1 = 55.556 MHz
-// (cpu_clk), CLKOUT2 = 111.111 MHz (timer_clk, used as mem_clk).  There is no
-// divider logic in fabric: a MMCM/PLL output pair is the only correct way to
-// get a phase-related 2x clock.
+// In hardware both come from clk_pll: CLKOUT1 = 55.556 MHz (core/mem),
+// CLKOUT2 = 111.111 MHz (timer).  The core no longer has a 2x AXI clock.
 wire cpu_clk;
 wire mem_clk;
 wire timer_clk;
@@ -121,21 +117,17 @@ begin
     mem_resetn <= resetn;
 end
 generate if(SIMULATION && `SIMU_USE_PLL==0)
-begin: sim_2x
-    // Simulation, target: the testbench clock drives the memory domain directly
-    // and the core gets clk/2 from a toggle flop, so the 2:1 ratio is exercised
-    // without the (slow) clk_wiz model.  perf/mycpu_tb drives 111.111 MHz
-    // (9 ns memory period), reproducing the hardware 55.556/111.111 MHz pair.
-    // The confreg timer is on mem_clk, so the perf firmware's
-    // PERF_TIMER_HZ=111111111 (55.556 MHz absolute score at the 55.556 MHz core)
-    // has the same timer:core ratio as hardware.  The perf golden traces are
-    // writeback-only and do not depend on this ratio.
+begin: sim_single
+    // Simulation, no clk_wiz model: testbench clk (111.111 MHz) goes straight
+    // to the confreg timer, and a toggle flop makes the shared core/memory
+    // clock (55.556 MHz).  This matches the hardware core=mem=55.556 MHz and
+    // timer=111.111 MHz, so PERF_TIMER_HZ=111111111 stays valid.
     reg cpu_clk_r;
     initial cpu_clk_r = 1'b0;
-    always @(posedge clk) cpu_clk_r <= ~cpu_clk_r;   // core = clk/2
+    always @(posedge clk) cpu_clk_r <= ~cpu_clk_r;   // core = mem = clk/2
     assign cpu_clk   = cpu_clk_r;
-    assign mem_clk   = clk;                          // memory = clk
-    assign timer_clk = mem_clk;                      // timer = 111.111 MHz
+    assign mem_clk   = cpu_clk_r;                    // memory uses the core clock
+    assign timer_clk = clk;                          // timer = 111.111 MHz
 end
 else
 begin: pll
@@ -145,9 +137,9 @@ begin: pll
         .cpu_clk (cpu_clk),
         .timer_clk (timer_clk)
     );
-    // CLKOUT2 (111.111 MHz) is 2x CLKOUT1 (55.556 MHz): use it for the memory
-    // domain.  timer_clk stays on the 111.111 MHz output.
-    assign mem_clk = timer_clk;
+    // CLKOUT1 (55.556 MHz) drives both core and memory; CLKOUT2 (111.111 MHz)
+    // is the independent confreg timer clock.
+    assign mem_clk = cpu_clk;
 end
 endgenerate
 
@@ -310,7 +302,6 @@ wire [4 :0] ram_random_mask;
 //debug_*
 mycpu_top u_cpu(
     .aclk      (cpu_clk       ),
-    .mclk      (mem_clk       ),   // bridge / AXI side
     .aresetn   (cpu_resetn    ),   //low active
 
     .arid      (cpu_arid      ),
@@ -365,8 +356,8 @@ mycpu_top u_cpu(
     .debug_wb_rf_wdata_1(debug_wb_rf_wdata_1)
 );
 //cpu axi wrap
-// axi_wrap is pure wiring (s_aclk = m_aclk), so both of its sides now live in
-// the mem_clk domain: the bridge inside mycpu_top drives it at 2x cpu_clk.
+// axi_wrap is pure wiring (s_aclk = m_aclk); core and memory share the same
+// clock now, so there is no bridge CDC.
 axi_wrap u_cpu_axi_wrap(
   .m_aclk    ( mem_clk     ),
   .m_aresetn ( mem_resetn  ),
@@ -593,8 +584,8 @@ axi_wrap_ram u_axi_ram
 );
 
 //confreg
-// confreg hangs off the crossbar, which has a single aclk, so it moves to the
-// 2x domain together with the memory path.  Its timer keeps its own timer_clk.
+// confreg hangs off the crossbar on the shared core/memory clock; its timer
+// keeps the separate 111.111 MHz timer_clk used by the perf score.
 confreg #(.SIMULATION(SIMULATION)) u_confreg
 (
     .timer_clk   ( timer_clk      ),  // i, 1   

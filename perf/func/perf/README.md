@@ -11,7 +11,7 @@
 | `0`（默认） | 全部未拨下 | **CoreMark** | `iterations/s`（如 `00023766` = `237.66`） | **`CoreMark/MHz`**（如 `00000238` = `2.38`） | `golden_trace_coremark.txt`（同步复制为 `golden_trace.txt`） |
 | `1` | 拨下 `switch[0]` | **Dhrystone 2.1** | `Dhrystones/s`（如 `17570000` = `175700.00`） | **`DMIPS/MHz`**（如 `00000105` = `1.05`） | `golden_trace_dhrystone.txt` |
 
-当前 perf 平台按 **core 55.556 MHz / mem+timer 111.111 MHz**（18 ns / 9 ns）运行：绝对分按 111.111 MHz timer 统计，`/MHz` 分按 `rdcntv` 的 CPU 周期统计；2:1 的 core:mem 时钟比例由 PLL 的两个输出提供。
+当前 perf 平台中 **core 与 mem/AXI 同用 55.556 MHz（18 ns）**，confreg timer 仍独立跑 111.111 MHz（9 ns）：绝对分按 111.111 MHz timer 统计，`/MHz` 分按 `rdcntv` 的 CPU 周期统计。PLL 的 CLKOUT1 给 core/mem，CLKOUT2 给 timer。
 
 固件启动时自动从只读镜像还原 `.data` 并清零 `.bss`，在 FPGA 上切换待测程序后按一次复位键即可干净重跑；**测试通过亮绿灯（`0x0002`）后，直接拨动 `switch[7]` 即可实时切换数码管显示绝对分与 `/MHz` 得分，无需复位重跑**。
 
@@ -65,7 +65,7 @@ make -C gettrace verilator-perf   # 或 make -C gettrace iverilog-perf
 
 ## Vivado 仿真：自主选择单个性能程序（无需重建 `axi_ram`）
 
-> `soc_verify/soc_axi/rtl/xilinx_ip/` 下的 `clk_pll` / `axi_ram` / `axi_crossbar_1x2` 已替换为 exp 的 Vivado 2025.1 版本。如果本机 Vivado 版本不同，请按 Vivado 提示升级/重新生成这些 IP；`create_project.tcl` 会把 `clk_pll` 设为 core 55.556 MHz / mem+timer 111.111 MHz。
+> `soc_verify/soc_axi/rtl/xilinx_ip/` 下的 `clk_pll` / `axi_ram` / `axi_crossbar_1x2` 已替换为 exp 的 Vivado 2025.1 版本。如果本机 Vivado 版本不同，请按 Vivado 提示升级/重新生成这些 IP；`create_project.tcl` 会把 `clk_pll` 设为 core+mem 55.556 MHz / timer 111.111 MHz。
 
 在 Windows Vivado 中创建工程或刷新一次 `axi_ram`：
 

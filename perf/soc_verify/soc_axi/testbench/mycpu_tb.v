@@ -73,10 +73,9 @@ begin
     #2000;
     resetn = 1'b1;
 end
-// 111.111 MHz test clock: soc_lite_top divides it by 2 for the core and drives
-// the memory subsystem with it directly, so the core runs at 55.556 MHz
-// (18 ns/cycle) while memory/AXI/timer run 2x -- the same 2:1 ratio as the
-// 55.556/111.111 MHz clk_pll pair used by perf.
+// 111.111 MHz test clock: soc_lite_top divides it by 2, and both core and
+// memory/AXI run on that divided clock (55.556 MHz, 18 ns).  The confreg timer
+// stays on the undivided 111.111 MHz clock, so PERF_TIMER_HZ is unchanged.
 always #4.5 clk=~clk;
 soc_lite_top #(.SIMULATION(1'b1)) soc_lite
 (
@@ -123,7 +122,7 @@ assign debug_wb_rf_wnum_1  = soc_lite.debug_wb_rf_wnum_1;
 assign debug_wb_rf_wdata_1 = soc_lite.debug_wb_rf_wdata_1;
 
 // Performance benchmark monitor (idle in functional mode; see testbench/perf/).
-// The confreg timer and performance-cycle snoops run on mem_clk (2x core).
+// The confreg timer runs on its own 111.111 MHz clock; AXI snoops run on mem_clk.
 perf_monitor #(
     .PERF_SIM_BENCH   (`PERF_SIM_BENCH  ),
     .PERF_SIM_DISPLAY (`PERF_SIM_DISPLAY),
@@ -301,8 +300,7 @@ begin : monitor_test
 end
 
 //模拟串口打印
-// confreg 现在跑在 2x 的 mem_clk 上，write_uart_valid 只保持一个 mem 拍，
-// 所以这里用 mem_clk 采样（原先在 soc_clk 上采，2x 之后会漏字符）。
+// confreg 在 mem_clk 上（现在与 core 同频），write_uart_valid 仍按 mem 拍采样。
 wire uart_display;
 wire [7:0] uart_data;
 assign uart_display = `CONFREG_UART_DISPLAY;

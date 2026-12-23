@@ -296,7 +296,7 @@ always @(posedge clk) begin
 
 end
 
-// Confreg lives in the mem_clk domain (2x core): its write strobes and timer
+// Confreg lives in the mem_clk (core) domain: its write strobes and timer
 // read handshake are only one mem cycle wide, so snoop them on mem_clk.
 always @(posedge mem_clk) begin
     if (!resetn) begin

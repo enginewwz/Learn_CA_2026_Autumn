@@ -34,24 +34,23 @@ foreach xci $IpXciList {
     read_ip $xci
 }
 
-# --- clocking: 18 ns CPU / 9 ns memory --------------------------------------
-# This is the 55.556 MHz / 111.111 MHz PLL pair that has been validated on
-# board.  clk_out1 (cpu_clk) = 55.556 MHz -> 18 ns, clk_out2 (timer_clk, also
-# mem_clk) = 111.111 MHz -> 9 ns.  The 100 MHz input and the 2:1 ratio are
-# unchanged; the PLL takes VCO=1000 MHz and divides by 18 / 9.
-# Set the requested frequencies on the IP after read_ip, so the checked-in
-# .xci can stay generic and this script is the single source of truth for the
-# project clocking.
+# --- clocking: 12 ns single core/memory/timer domain ------------------------
+# The core now has one clock domain for pipeline, AXI and confreg timer.
+# The exp SoC uses CLKOUT1 (the old "slow" cpu_clk) as that shared clock, so
+# every memory BRAM (AXI RAM, cache RAMs) is driven by the slow clock.  CLKOUT2
+# is unused; it is requested at the same frequency only to keep the PLL
+# configuration simple.  83.333 MHz -> 12 ns.  Tentative target: tune after
+# implementation.
 set ClkPll [get_ips -quiet clk_pll]
 if {[llength $ClkPll]} {
     set_property -dict [list \
-        CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {55.556} \
-        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {111.111} \
+        CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {83.333} \
+        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {83.333} \
     ] $ClkPll
-    puts "clk_pll: clk_out1 (cpu_clk) = 55.556 MHz / 18 ns"
-    puts "clk_pll: clk_out2 (timer_clk = mem_clk) = 111.111 MHz / 9 ns"
+    puts "clk_pll: clk_out1 (shared core/mem/timer, slow) = 83.333 MHz / 12 ns"
+    puts "clk_pll: clk_out2 (unused) = 83.333 MHz / 12 ns"
 } else {
-    puts "WARNING: clk_pll IP not found; 18 ns / 9 ns clocking was not applied"
+    puts "WARNING: clk_pll IP not found; 12 ns clocking was not applied"
 }
 
 # --- the four cache RAM IPs --------------------------------------------------

@@ -1,6 +1,5 @@
 module mycpu_top(
     input  wire        aclk,
-    input  wire        mclk,         // memory / AXI clock, 2x aclk: drives the bridge only
     input  wire        aresetn,      // low active
 
     // AXI read address channel
@@ -74,9 +73,126 @@ always @(posedge clk) reset <= ~resetn;
 
 localparam IF                = 0;
 localparam ID                = 1;
-localparam MEM               = 2;
-localparam WB                = 3;
-localparam TOTAL_STAGE_WIDTH = 4;
+localparam IS                = 2;
+localparam MEM               = 3;
+localparam WB                = 4;
+localparam TOTAL_STAGE_WIDTH = 5;
+
+// ---------------------------------------------------------------------------
+// ID queue payload (raw fetch bundle: no decode, no operand data)
+// ---------------------------------------------------------------------------
+localparam IDP_W = 124;
+localparam IDP_PTGT_L = 0;
+localparam IDP_PTGT_H = 31;
+localparam IDP_BHTIDX_L = 32;
+localparam IDP_BHTIDX_H = 43;
+localparam IDP_BHT_L = 44;
+localparam IDP_BHT_H = 45;
+localparam IDP_PRED_L = 46;
+localparam IDP_PRED_H = 46;
+localparam IDP_EXCP_L = 47;
+localparam IDP_EXCP_H = 59;
+localparam IDP_INST_L = 60;
+localparam IDP_INST_H = 91;
+localparam IDP_PC_L = 92;
+localparam IDP_PC_H = 123;
+
+// ---------------------------------------------------------------------------
+// IS queue payload (decoded bundle + RF operand sample + sticky operands)
+// ---------------------------------------------------------------------------
+localparam ISP_W = 389;
+localparam ISP_ST2_D_L = 0;
+localparam ISP_ST2_D_H = 31;
+localparam ISP_ST2_V_L = 32;
+localparam ISP_ST2_V_H = 32;
+localparam ISP_ST1_D_L = 33;
+localparam ISP_ST1_D_H = 64;
+localparam ISP_ST1_V_L = 65;
+localparam ISP_ST1_V_H = 65;
+localparam ISP_ALU_MUL_L = 66;
+localparam ISP_ALU_MUL_H = 66;
+localparam ISP_LEGAL1_L = 67;
+localparam ISP_LEGAL1_H = 67;
+localparam ISP_ALU_ONLY_L = 68;
+localparam ISP_ALU_ONLY_H = 68;
+localparam ISP_BR_OFFS_L = 69;
+localparam ISP_BR_OFFS_H = 100;
+localparam ISP_BR_OP_L = 101;
+localparam ISP_BR_OP_H = 107;
+localparam ISP_BR_RET_L = 108;
+localparam ISP_BR_RET_H = 108;
+localparam ISP_BR_CALL_L = 109;
+localparam ISP_BR_CALL_H = 109;
+localparam ISP_BR_BASE_RJ_L = 110;
+localparam ISP_BR_BASE_RJ_H = 110;
+localparam ISP_BR_COND_L = 111;
+localparam ISP_BR_COND_H = 111;
+localparam ISP_BR_IS_L = 112;
+localparam ISP_BR_IS_H = 112;
+localparam ISP_CACOP_CODE_L = 113;
+localparam ISP_CACOP_CODE_H = 117;
+localparam ISP_CACOP_L = 118;
+localparam ISP_CACOP_H = 118;
+localparam ISP_INVTLB_OP_L = 119;
+localparam ISP_INVTLB_OP_H = 123;
+localparam ISP_TLB_OP_L = 124;
+localparam ISP_TLB_OP_H = 128;
+localparam ISP_CSR_CTL_L = 129;
+localparam ISP_CSR_CTL_H = 138;
+localparam ISP_CSR_NUM_L = 139;
+localparam ISP_CSR_NUM_H = 152;
+localparam ISP_MEM_SIZE_L = 153;
+localparam ISP_MEM_SIZE_H = 155;
+localparam ISP_MEM_ZEXT_L = 156;
+localparam ISP_MEM_ZEXT_H = 156;
+localparam ISP_MEM_EN_L = 157;
+localparam ISP_MEM_EN_H = 157;
+localparam ISP_MEM_WE_L = 158;
+localparam ISP_MEM_WE_H = 158;
+localparam ISP_RES_MEM_L = 159;
+localparam ISP_RES_MEM_H = 159;
+localparam ISP_DEST_L = 160;
+localparam ISP_DEST_H = 164;
+localparam ISP_GR_WE_L = 165;
+localparam ISP_GR_WE_H = 165;
+localparam ISP_RDATA2_L = 166;
+localparam ISP_RDATA2_H = 197;
+localparam ISP_RDATA1_L = 198;
+localparam ISP_RDATA1_H = 229;
+localparam ISP_RADDR2_L = 230;
+localparam ISP_RADDR2_H = 234;
+localparam ISP_RADDR1_L = 235;
+localparam ISP_RADDR1_H = 239;
+localparam ISP_IMM_L = 240;
+localparam ISP_IMM_H = 271;
+localparam ISP_MASK_ONES_L = 272;
+localparam ISP_MASK_ONES_H = 272;
+localparam ISP_S2_IMM_L = 273;
+localparam ISP_S2_IMM_H = 273;
+localparam ISP_S1_PC_L = 274;
+localparam ISP_S1_PC_H = 274;
+localparam ISP_S2_USED_L = 275;
+localparam ISP_S2_USED_H = 275;
+localparam ISP_S1_USED_L = 276;
+localparam ISP_S1_USED_H = 276;
+localparam ISP_MD_OP_L = 277;
+localparam ISP_MD_OP_H = 283;
+localparam ISP_ALU_OP_L = 284;
+localparam ISP_ALU_OP_H = 295;
+localparam ISP_PTGT_L = 296;
+localparam ISP_PTGT_H = 327;
+localparam ISP_BHTIDX_L = 328;
+localparam ISP_BHTIDX_H = 339;
+localparam ISP_BHT_L = 340;
+localparam ISP_BHT_H = 341;
+localparam ISP_PRED_L = 342;
+localparam ISP_PRED_H = 342;
+localparam ISP_EXCP_L = 343;
+localparam ISP_EXCP_H = 355;
+localparam ISP_PC_L = 356;
+localparam ISP_PC_H = 387;
+localparam ISP_BR_SENT_L = 388;
+localparam ISP_BR_SENT_H = 388;
 
 // md_op bit positions: one-hot mul/div operation select
 localparam MUL_W             = 0;
@@ -159,10 +275,10 @@ wire        cur_mul_pos_0, cur_mul_pos_1, cur_div_pos_0;
 wire        div_stall;               // the divider is holding MEM this cycle
 wire        next_mul_pos_0, next_mul_pos_1, next_div_pos_0;
 
-// pc per slot, indexed by stage: pc_0[IF] is the fetch address; slot 2 only exists in ID.
+// pc per slot, indexed by stage: pc_0[IF] is the fetch address.  The ID and
+// IS queue payloads carry their own pc; pc_0[IS] / pc_0[ID] are not used.
 reg  [31:0] pc_0 [WB:IF] /* verilator split_var */;
 reg  [31:0] pc_1 [WB:ID] /* verilator split_var */;
-reg  [31:0] pc_2;
 
 // fetch / redirect
 wire [31:0] nextpc, seq_pc;
@@ -210,36 +326,79 @@ wire        id_br_call_0, id_br_ret_0;
 wire [ 1:0] id_br_type_0, id_br_type_1;
 wire [ 1:0] id_bht_new_0;
 
-// ID queue
-reg  [31:0] inst_id_0, inst_id_1, inst_id_2;
-reg  [12:0] excp_id_0, excp_id_1, excp_id_2;
-// the prediction made when this instruction was fetched, carried with it
-reg         pred_id_0, pred_id_1, pred_id_2;
-reg  [ 1:0] bht_id_0,  bht_id_1,  bht_id_2;
-reg  [11:0] bht_idx_id_0, bht_idx_id_1, bht_idx_id_2;
-reg  [31:0] pred_tgt_id_0, pred_tgt_id_1, pred_tgt_id_2;
-wire [ 1:0] id_deq, id_occ, id_tail;
-wire        id_fill, id_fill_0, id_fill_1, id_room;
-wire        id_fill_norm, id_fill_seq, id_fill_seq_pair;
-wire        id_next_valid_0, id_next_valid_1, id_next_valid_2;
-wire [ 2:0] id_shift_valid;
-wire [31:0] id_shift_pc_0,   id_shift_pc_1,   id_shift_pc_2;
-wire [31:0] id_shift_inst_0, id_shift_inst_1, id_shift_inst_2;
-wire [12:0] id_shift_excp_0, id_shift_excp_1, id_shift_excp_2;
-wire [31:0] id_fill_pc_0,    id_fill_pc_1;
-wire [31:0] id_fill_inst_0,  id_fill_inst_1;
-wire [12:0] id_fill_excp_0,  id_fill_excp_1;
-wire        id_fill_pred_0,  id_fill_pred_1;
-wire [ 1:0] id_fill_bht_0,   id_fill_bht_1;
-wire [11:0] id_fill_bht_idx_0, id_fill_bht_idx_1;
-wire [31:0] id_fill_ptgt_0,  id_fill_ptgt_1;
-wire        id_shift_pred_0, id_shift_pred_1, id_shift_pred_2;
-wire [ 1:0] id_shift_bht_0,  id_shift_bht_1,  id_shift_bht_2;
-wire [11:0] id_shift_bht_idx_0, id_shift_bht_idx_1, id_shift_bht_idx_2;
-wire [31:0] id_shift_ptgt_0, id_shift_ptgt_1, id_shift_ptgt_2;
+// ---------------------------------------------------------------------------
+// ID queue (2 slots, decode + RF read only) and IS queue (3 slots, forwarding
+// + execute).  The ID queue carries the raw fetch bundle; its payload is not
+// decoded until the two decoder instances below.  The IS queue carries the
+// decoded bundle plus the RF operand sample and the sticky operand registers.
+// ---------------------------------------------------------------------------
+reg  [IDP_W-1:0] idq_pl_0, idq_pl_1;
+wire [31:0] idq_pc_0   = idq_pl_0[IDP_PC_H:IDP_PC_L];
+wire [31:0] idq_pc_1   = idq_pl_1[IDP_PC_H:IDP_PC_L];
+wire [31:0] idq_inst_0 = idq_pl_0[IDP_INST_H:IDP_INST_L];
+wire [31:0] idq_inst_1 = idq_pl_1[IDP_INST_H:IDP_INST_L];
+wire [12:0] idq_excp_0 = idq_pl_0[IDP_EXCP_H:IDP_EXCP_L];
+wire [12:0] idq_excp_1 = idq_pl_1[IDP_EXCP_H:IDP_EXCP_L];
+wire        idq_pred_0 = idq_pl_0[IDP_PRED_H:IDP_PRED_L];
+wire        idq_pred_1 = idq_pl_1[IDP_PRED_H:IDP_PRED_L];
+wire [ 1:0] idq_bht_0  = idq_pl_0[IDP_BHT_H:IDP_BHT_L];
+wire [ 1:0] idq_bht_1  = idq_pl_1[IDP_BHT_H:IDP_BHT_L];
+wire [11:0] idq_bht_idx_0 = idq_pl_0[IDP_BHTIDX_H:IDP_BHTIDX_L];
+wire [11:0] idq_bht_idx_1 = idq_pl_1[IDP_BHTIDX_H:IDP_BHTIDX_L];
+wire [31:0] idq_ptgt_0 = idq_pl_0[IDP_PTGT_H:IDP_PTGT_L];
+wire [31:0] idq_ptgt_1 = idq_pl_1[IDP_PTGT_H:IDP_PTGT_L];
+
+wire [ 1:0] idq_deq, idq_occ, idq_tail;
+wire        idq_room_pair, idq_fill, idq_fill_0, idq_fill_1;
+wire        idq_fill_norm, idq_fill_seq, idq_fill_seq_pair;
+wire        idq_next_valid_0, idq_next_valid_1;
+wire [IDP_W-1:0] idq_shift_pl_0, idq_shift_pl_1;
+wire [IDP_W-1:0] idq_fill_pl_0,  idq_fill_pl_1;
+wire [IDP_W-1:0] idq_next_pl_0,  idq_next_pl_1;
+
+reg  [ISP_W-1:0] is_pl_0, is_pl_1, is_pl_2;
+wire [ISP_W-1:0] is_pl_0_upd, is_pl_1_upd, is_pl_2_upd;
+wire [ISP_W-1:0] is_shift_pl_0, is_shift_pl_1, is_shift_pl_2;
+wire [ISP_W-1:0] is_fill_pl_0,  is_fill_pl_1;
+wire [ 1:0] is_deq, is_occ, is_tail, is_free;
+wire        is_fill;
+wire        is_next_valid_0, is_next_valid_1, is_next_valid_2;
+wire [ 2:0] is_shift_valid;
+
 wire        id_issue_0, id_issue_1, id_issue_1_ok;
-wire        id_inject;                 // ID slot 0 ALU-only into MEM lane 1
+wire        id_inject;                 // IS slot 0 ALU-only into MEM lane 1
 wire        id_alu_only_0;
+wire        id_cacop_0;
+
+// ID-stage decoder outputs (slot 0 / slot 1)
+wire [11:0] idq_d0_alu_op, idq_d1_alu_op;
+wire [ 6:0] idq_d0_md_op,  idq_d1_md_op;
+wire        idq_d0_src1_used, idq_d0_src2_used, idq_d1_src1_used, idq_d1_src2_used;
+wire        idq_d0_src1_is_pc, idq_d0_src2_is_imm, idq_d1_src1_is_pc, idq_d1_src2_is_imm;
+wire        idq_d0_csr_mask_ones, idq_d1_csr_mask_ones;
+wire [31:0] idq_d0_imm, idq_d1_imm;
+wire [ 4:0] idq_d0_raddr1, idq_d0_raddr2, idq_d1_raddr1, idq_d1_raddr2;
+wire        idq_d0_gr_we, idq_d1_gr_we;
+wire [ 4:0] idq_d0_dest, idq_d1_dest;
+wire        idq_d0_res_mem, idq_d0_mem_we, idq_d0_mem_en, idq_d0_mem_zext;
+wire        idq_d1_res_mem, idq_d1_mem_we, idq_d1_mem_en, idq_d1_mem_zext;
+wire [ 2:0] idq_d0_mem_size, idq_d1_mem_size;
+wire [13:0] idq_d0_csr_num, idq_d1_csr_num;
+wire [ 9:0] idq_d0_csr_ctl, idq_d1_csr_ctl;
+wire [ 4:0] idq_d0_tlb_op, idq_d0_invtlb_op, idq_d1_tlb_op, idq_d1_invtlb_op;
+wire        idq_d0_cacop, idq_d1_cacop;
+wire [ 4:0] idq_d0_cacop_code, idq_d1_cacop_code;
+wire [12:0] idq_d0_excp, idq_d1_excp;
+wire        idq_d0_br_is, idq_d0_br_cond, idq_d0_br_base_rj, idq_d0_br_call, idq_d0_br_ret;
+wire        idq_d1_br_is, idq_d1_br_cond, idq_d1_br_base_rj, idq_d1_br_call, idq_d1_br_ret;
+wire [ 6:0] idq_d0_br_op, idq_d1_br_op;
+wire [31:0] idq_d0_br_offs, idq_d1_br_offs;
+wire        idq_d0_alu_only, idq_d1_alu_only;
+wire        idq_d0_slot1_legal, idq_d1_slot1_legal;
+wire        idq_d0_alu_mul, idq_d1_alu_mul;
+
+// ID-stage RF read data
+wire [31:0] idq_rdata1_0, idq_rdata2_0, idq_rdata1_1, idq_rdata2_1;
 
 // ID decode, slot 0
 wire [11:0] id_alu_op_0;
@@ -264,7 +423,7 @@ wire        id_is_br_1, id_br_base_is_rj_1, id_gr_we_1;
 wire [ 6:0] id_br_op_1;
 wire [31:0] id_br_offs_1, id_br_base_1;
 wire        id_br_valid_1;
-reg         id_br_sent_1;          // the slot-1 instruction already resolved
+
 wire        br_taken_id_1;
 wire [31:0] br_target_id_1;
 wire        br_miss_id_1;
@@ -286,13 +445,7 @@ wire [31:0] bp_wr_pc_id, bp_wr_tgt_id;
 wire [ 1:0] bp_wr_bht_id;
 wire [11:0] bp_wr_bht_idx_id;
 wire        bp_wr_taken_id;
-reg         bp_wr_en_reg, bp_wr_is_br_reg;
-reg  [ 1:0] bp_wr_type_reg;
-reg  [31:0] bp_wr_pc_reg, bp_wr_tgt_reg;
-reg  [ 1:0] bp_wr_bht_reg;
-reg  [11:0] bp_wr_bht_idx_reg;
-reg         bp_wr_taken_reg;
-wire        bp_wr_s0, bp_wr_s1;
+wire        bp_wr_s0, bp_wr_s1, bp_wr_s2;
 // one shared branch redirect, per-slot source flags
 wire        br_miss_id;
 wire [11:0] id_alu_op_1;
@@ -412,7 +565,6 @@ reg         csr_ser_busy;   // a CSR-class instruction is in MEM/WB
 wire [ 6:0] id_br_op_0;
 wire [31:0] id_br_base_0, id_br_offs_0;
 wire        id_br_valid_0;
-reg         id_br_sent_0;
 
 // CSR file
 wire [31:0] csr_rdata, eentry_o, era_o;
@@ -522,48 +674,27 @@ wire [TOTAL_STAGE_WIDTH-1:0] cur_valid_0, cur_valid_1, cur_valid_2;
 wire [TOTAL_STAGE_WIDTH-1:0] next_valid_0, next_valid_1, next_valid_2;
 
 // ---- flush: only slot 0 can raise one -------------------------------------
-//   wb_flush      : slot 0 in WB reports an exception / ertn / tlb / cacop
-//   br_pend       : a branch resolved in ID last cycle and asked for a redirect
-// The branch's redirect is registered: ID no longer drives the fetch pc / the
-// flush combinationally (that was the long path), it lands one cycle later.
-// The BTB/BHT update is captured in the resolution cycle and written one
-// cycle later as well.
-reg         br_pend;                    // the redirect asked for last cycle
-reg  [31:0] br_pend_tgt;                // ... and where to
-reg         br_pend_took;               // the branch left ID on that cycle
-reg         br_pend_1;                  // ... or from slot 1 (mutually exclusive)
-reg         br_pend_shift;              // the queue shifted >= 1: slot-1 ID lane must go
+//   wb_flush : slot 0 in WB reports an exception / ertn / tlb / cacop
+//   br_miss  : a branch resolved in IS *this* cycle and asks for a redirect
+// The branch redirect is no longer registered: the same cycle that resolves the
+// branch also flushes IF/ID (and the younger IS lanes), writes the predictor and
+// drives the fetch redirect.  This is what the extra IS stage buys.
+wire [31:0] br_redir_pc;
+assign br_miss_id = br_miss_id_0 | br_miss_id_1 | br_miss_id_2;
+assign br_redir_pc = br_miss_id_0 ? br_redir_pc_id_0 :
+                     br_miss_id_1 ? br_redir_pc_id_1 : br_redir_pc_id_2;
 
-assign br_miss_id = br_miss_id_0 | br_miss_id_1;
+// Branch redirects always kill IF and ID (both are younger than IS).  The IS
+// branch itself stays in its slot until it issues; the younger IS lanes are
+// killed with the per-lane masks below.
+assign flush   = wb_flush   ? 5'b01111 :
+                 br_miss_id ? 5'b00011 : 5'b00000;
 
-always @(posedge clk) begin
-    if (br_miss_id) begin
-        br_pend_tgt   <= br_miss_id_1 ? br_redir_pc_id_1 : br_redir_pc_id_0;
-        br_pend_1     <= br_miss_id_1;
-        br_pend_took  <= br_miss_id_1 ? id_issue_1 : id_issue_0;
-        br_pend_shift <= br_miss_id_1 ? (id_issue_0 | id_inject) : 1'b1;
-    end
-end
-
-always @(posedge clk) begin
-    // one redirect in flight at a time; a WB redirect wins and drops it
-    if (reset) br_pend <= 1'b0;
-    else       br_pend <= br_miss_id & ~ wb_flush;
-end
-
-assign flush   = wb_flush ? 4'b0111 :                    // IF / ID / MEM die, WB keeps going
-                 br_pend  ? (br_pend_took ? 4'b0011 :    // pair issued: IF + ID
-                                            4'b0001)     // held: IF, slot 2 dies via flush_slot_2
-                          : 4'b0000;
-
-// slot 1: a slot-0 miss makes the whole lane go (it is younger than slot 0); a
-// slot-1 miss keeps its own lane (the branch) and slot 2 is always behind, so
-// any pending kills it.
-assign flush_slot_1 = flush | {wb_flush,
-                               br_pend_took & br_pend & ~ br_pend_1,      // MEM
-                               br_pend & (br_pend_1 ? br_pend_shift : 1'b1), // ID
-                               1'b0};
-assign flush_slot_2 = flush | {2'b0, br_pend, 1'b0};
+assign flush_slot_1 = flush
+                    | (wb_flush ? 5'b10000 : 5'b00000)                 // WB is slot0 only
+                    | ({5{br_miss_id_0 & ~ wb_flush}} & 5'b00100);      // IS lane1 behind slot0 branch
+assign flush_slot_2 = flush
+                    | ({5{br_miss_id_0 | br_miss_id_1}} & 5'b00100);     // slot2 behind an older branch; slot2's own branch stays
 
 assign cur_valid_0 = valid_0 & ~ flush;
 assign cur_valid_1 = valid_1 & ~ flush_slot_1;
@@ -572,8 +703,9 @@ assign cur_valid_2 = valid_2 & ~ flush_slot_2;
 // ---- stall: this stage cannot advance -------------------------------------
 //   IF  : the fetch has not come back / the ID queue cannot take a whole pair
 //   ID/MEM : only slot 0 can hold the pipeline
-assign stall[IF]  = if_pending | ~ id_room;
-assign stall[ID]  = cur_valid_0[ID] & (id_fw_pending_0 | csr_ser_busy);
+assign stall[IF]  = if_pending | ~ idq_room_pair;
+assign stall[ID]  = 1'b0;                    // ID is a pure decode/RF queue
+assign stall[IS]  = cur_valid_0[IS] & (id_fw_pending_0 | csr_ser_busy);
 assign div_stall   = cur_div_pos_0 & (div_busy | ~ div_started);
 assign stall[MEM] = mem_pending | div_stall;
 assign stall[WB]  = 1'b0;
@@ -581,7 +713,8 @@ assign stall[WB]  = 1'b0;
 // ---- allow ----------------------------------------------------------------
 assign allow[WB]  = 1'b1;
 assign allow[MEM] = ~ stall[MEM] & allow[WB];
-assign allow[ID]  = id_room;
+assign allow[IS]  = 1'b1;
+assign allow[ID]  = idq_room_pair;
 assign allow[IF]  = ~ stall[IF]  & allow[ID];
 
 // When IF stalls the predictor is still looking up nextpc (the fetch after
@@ -611,7 +744,7 @@ always @(posedge clk) begin
     end
     else begin
         allow_if_d <= allow[IF];
-        if (id_fill_seq) begin
+        if (idq_fill_seq) begin
             // The refill streamer advances pc_0[IF] through the fill buffer
             // and does not redirect on a BP target; allow[IF] is low and the
             // BP lookup port is already following nextpc.  There is no valid
@@ -645,10 +778,11 @@ end
 // needs its own qualification.
 assign cq_room1 = (cq_used_after_retire < CQ_DEPTH);
 assign cq_room2 = (cq_used_after_retire < (CQ_DEPTH - 1));
-assign id_issue_0 = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & ~ csr_ser_busy
+assign id_issue_0 = cur_valid_0[IS] & ~ id_fw_pending_0 & ~ stall[MEM] & ~ csr_ser_busy
                   & cq_room1;
-assign id_issue_1 = cur_valid_1[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & id_issue_1_ok
-                  & ~ csr_ser_busy & cq_room2 & id_issue_0;
+assign id_issue_1 = cur_valid_1[IS] & ~ id_fw_pending_0 & ~ stall[MEM] & id_issue_1_ok
+                  & ~ csr_ser_busy & cq_room2 & id_issue_0
+                  & ~ (br_miss_id_0 & ~ wb_flush);
 
 // ---- controlled out-of-order lane 1 --------------------------------------
 // Only when the MEM slot 0 is a load/store may lane 1 run ahead: either the
@@ -693,9 +827,7 @@ end
 // lane 1.  It must not be exceptional (including interrupts) and must not
 // depend on the waiting load.  A WAW against the waiting load reaches MEM lane
 // 1 and then kills the older load's RF write when it passes it.
-assign id_alu_only_0 = (| id_alu_op_0) & ~ id_br_is_0 & ~ id_csr_block_0
-                     & ~ id_mem_en_0 & ~ (| id_md_op_0) & ~ id_excp_cause_0;
-assign id_inject = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ csr_ser_busy
+assign id_inject = cur_valid_0[IS] & ~ id_fw_pending_0 & ~ csr_ser_busy
                  & ~ allow[MEM] & cur_valid_0[MEM] & mem_en_0
                  & ~ mem_excp_0 & ~ premem_excp_0
                  & id_alu_only_0 & cq_room1
@@ -706,26 +838,28 @@ assign id_inject = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ csr_ser_busy
 // cur_valid & stall
 assign next_valid_0 = {cur_valid_0[MEM] & allow[MEM],                  // -> WB
                        allow[MEM] ? id_issue_0 : cur_valid_0[MEM],      // -> MEM
-                       id_next_valid_0,                        // -> ID
-                       allow[IF] ? 1'b1 : cur_valid_0[IF]};    // -> IF
+                       is_next_valid_0,                                // -> IS
+                       idq_next_valid_0,                               // -> ID
+                       allow[IF] ? 1'b1 : cur_valid_0[IF]};            // -> IF
 
 // lane 1: independent advance/refill path.  When slot 0 is a stalled memory
-// instruction, lane 1 can go to WB (slot1_advance) and an ALU-only ID slot 0
+// instruction, lane 1 can go to WB (slot1_advance) and an ALU-only IS slot 0
 // can be injected into its place in the same cycle.
 assign next_valid_1 = {slot1_advance,                                   // -> WB
                        id_issue_1 | id_inject
                          | (cur_valid_1[MEM] & ~ slot1_advance),        // -> MEM
-                       id_next_valid_1,                                 // -> ID
+                       is_next_valid_1,                                // -> IS
+                       idq_next_valid_1,                               // -> ID
                        1'b0};
 
-// slot 2 is storage only: it never leaves ID
-assign next_valid_2 = {2'b0, id_next_valid_2, 1'b0};
+// slot 2 is storage only: it never leaves IS
+assign next_valid_2 = {2'b0, is_next_valid_2, 1'b0, 1'b0};
 
 always @(posedge clk) begin
     if (reset) begin
-        valid_0 <= 4'b0;
-        valid_1 <= 4'b0;
-        valid_2 <= 4'b0;
+        valid_0 <= 5'b0;
+        valid_1 <= 5'b0;
+        valid_2 <= 5'b0;
     end
     else begin
         valid_0 <= next_valid_0;
@@ -755,15 +889,15 @@ assign if_pred_nextpc = if_pred_0_eff            ? if_tgt_0_eff :
 
 assign sel_wb_redir = wb_excp_ertn | wb_crmd_tlb_cacop;
 assign sel_br       = ~ sel_wb_redir & pc_redirected;
-assign sel_cur_br   = ~ sel_wb_redir & ~ pc_redirected & br_pend;
-assign sel_seq      = ~ (sel_wb_redir | pc_redirected | br_pend);
+assign sel_cur_br   = ~ sel_wb_redir & ~ pc_redirected & br_miss_id;
+assign sel_seq      = ~ (sel_wb_redir | pc_redirected | br_miss_id);
 
 assign nextpc       = ({32{sel_wb_redir}} & wb_redirect_tgt      ) |
                       ({32{sel_br     }} & redirected_pc_reg    ) |
-                      ({32{sel_cur_br }} & br_pend_tgt          ) |
+                      ({32{sel_cur_br }} & br_redir_pc          ) |
                       ({32{sel_seq    }} & if_pred_nextpc       );
 
-assign pc_redirect = br_pend | wb_excp_ertn | wb_crmd_tlb_cacop;
+assign pc_redirect = br_miss_id | wb_excp_ertn | wb_crmd_tlb_cacop;
 
 always @(posedge clk) begin
     if (reset) begin
@@ -792,9 +926,9 @@ always @(posedge clk) begin
             pc_0[IF]    <= nextpc;
             adef_if     <= preif_adef;
         end
-        else if (id_fill_seq) begin
+        else if (idq_fill_seq) begin
             // a word of the refilling line was just handed to ID: walk pc along
-            pc_0[IF]    <= pc_0[IF] + (id_fill_seq_pair ? 32'h8 : 32'h4);
+            pc_0[IF]    <= pc_0[IF] + (idq_fill_seq_pair ? 32'h8 : 32'h4);
             adef_if     <= 1'b0;
         end
     end
@@ -807,183 +941,175 @@ assign if_excp       = | if_excp_cause;
 assign if_abort      = if_excp | flush[IF];
 
 // ===========================================================================
-// ID: 3-slot compacting queue
+// ID queue (2 slots): pure decode + RF read
 // ---------------------------------------------------------------------------
-// The three slots only hold {pc, inst, excp} and they are always compacted
-// (the occupancy can only be 000 / 001 / 011 / 111).  Every cycle the head
-// dequeues id_deq instructions (0/1/2), the rest slides down by id_deq, and
-// then the newly fetched instruction(s) are written from the tail id_tail:
-//   slot 0 empty                     -> fill slot 0 / slot 1
-//   slot 0 occupied, slot 1 empty    -> fill slot 1 / slot 2
-//   otherwise                        -> stall[IF] = 1, IF is blocked
+// IF hands ID a pair; ID decodes both heads combinationally and reads the RF.
+// The decoded bundle + the RF sample are handed to the IS queue.  ID never
+// executes anything and never waits on forwarding.
 // ===========================================================================
+assign idq_occ  = {1'b0, cur_valid_0[ID]} + {1'b0, cur_valid_1[ID]};
+assign idq_tail = idq_occ - idq_deq;
 
-assign id_deq  = {1'b0, id_issue_0} + {1'b0, id_issue_1} + {1'b0, id_inject};
-assign id_occ  = {1'b0, cur_valid_0[ID]} + {1'b0, cur_valid_1[ID]} + {1'b0, cur_valid_2[ID]};
-assign id_tail = id_occ - id_deq;              // enqueue base = occupancy after the dequeue
+assign idq_room_pair = (idq_tail == 2'd0);   // room for a whole IF pair
 
-// IF always hands ID a pair (two slots).  The second slot carries a bubble
-// (valid = 0) when the fetch really returned one word only: an exception, an
-// uncached fetch or a fetch that would cross the 16B line.  ID needs room for
-// the whole pair, so slot 1 being occupied already blocks IF.
-assign id_room          = ~ id_tail[1]; // id_tail + 2 <= 3
+assign idq_fill_norm    = allow[IF] & cur_valid_0[IF];
+assign idq_fill_seq     = if_seq_mode & if_seq_get & allow[ID] & cur_valid_0[IF];
+assign idq_fill_seq_pair= idq_fill_seq & if_seq_pair;
+assign idq_fill         = idq_fill_norm | idq_fill_seq;
+assign idq_fill_0       = idq_fill;
+assign idq_fill_1       = (idq_fill_norm & ~ if_fetch_single) | idq_fill_seq_pair;
 
-// normal fill: IF advanced, so its pair goes in.
-// sequential fill (if_seq_mode): IF is parked and the mmu pushes the words of
-// the refilling line instead.
-assign id_fill_norm    = allow[IF] & cur_valid_0[IF];
-// the streamed word goes in whenever the queue has room for the pair
-// (allow[ID] is id_room now) and IF still holds a valid fetch: a flushed IF
-// stage must not push its word, it has to stay a bubble
-assign id_fill_seq     = if_seq_mode & if_seq_get & allow[ID] & cur_valid_0[IF];
-assign id_fill_seq_pair= id_fill_seq & if_seq_pair;
+wire [31:0] idq_fill_pc_0, idq_fill_pc_1;
+wire [31:0] idq_fill_inst_0, idq_fill_inst_1;
+wire [12:0] idq_fill_excp_0, idq_fill_excp_1;
+wire        idq_fill_pred_0, idq_fill_pred_1;
+wire [ 1:0] idq_fill_bht_0, idq_fill_bht_1;
+wire [11:0] idq_fill_bht_idx_0, idq_fill_bht_idx_1;
+wire [31:0] idq_fill_ptgt_0, idq_fill_ptgt_1;
+wire        idq_shift_v0, idq_shift_v1;
 
-assign id_fill          = id_fill_norm | id_fill_seq;       // do fill
-assign id_fill_0        = id_fill;                          // slot t   : always real
-assign id_fill_1        = (id_fill_norm & ~ if_fetch_single) // slot t+1 : real or bubble
-                        | id_fill_seq_pair;
+assign idq_fill_pc_0   = pc_0[IF];
+assign idq_fill_inst_0 = adef_if ? 32'h0340_0000 : inst_rdata_0;
+assign idq_fill_excp_0 = if_excp_cause;
+assign idq_fill_pc_1   = {pc_0[IF][31:6], pc_0[IF][5:0] + 6'h4};
+assign idq_fill_inst_1 = inst_rdata_1;
+assign idq_fill_excp_1 = 13'h0;
+// A refill-streamed word is sequential; dropping its prediction metadata keeps
+// the branch unit from redirecting on a stale prediction and keeps BHT/GHR
+// training on the correct fetch-time index.
+assign idq_fill_pred_0 = idq_fill_seq ? 1'b0 : if_pred_0_eff;
+assign idq_fill_pred_1 = idq_fill_seq ? 1'b0 : if_pred_1_eff;
+assign idq_fill_bht_0  = idq_fill_seq ? 2'b0 : if_bht_0_eff;
+assign idq_fill_bht_1  = idq_fill_seq ? 2'b0 : if_bht_1_eff;
+assign idq_fill_bht_idx_0 = idq_fill_seq ? 12'b0 : if_bht_idx_0_eff;
+assign idq_fill_bht_idx_1 = idq_fill_seq ? 12'b0 : if_bht_idx_1_eff;
+assign idq_fill_ptgt_0 = idq_fill_seq ? 32'b0 : if_tgt_0_eff;
+assign idq_fill_ptgt_1 = idq_fill_seq ? 32'b0 : if_tgt_1_eff;
 
-// shift: slot k takes slot k + id_deq
-assign id_shift_pc_0   = (id_deq == 2'd0) ? pc_0[ID]  : (id_deq == 2'd1) ? pc_1[ID]  : pc_2;
-assign id_shift_pc_1   = (id_deq == 2'd0) ? pc_1[ID]  : (id_deq == 2'd1) ? pc_2      : 32'b0;
-assign id_shift_pc_2   = (id_deq == 2'd0) ? pc_2      : 32'b0;
-assign id_shift_inst_0 = (id_deq == 2'd0) ? inst_id_0 : (id_deq == 2'd1) ? inst_id_1 : inst_id_2;
-assign id_shift_inst_1 = (id_deq == 2'd0) ? inst_id_1 : (id_deq == 2'd1) ? inst_id_2 : 32'b0;
-assign id_shift_inst_2 = (id_deq == 2'd0) ? inst_id_2 : 32'b0;
-assign id_shift_excp_0 = (id_deq == 2'd0) ? excp_id_0 : (id_deq == 2'd1) ? excp_id_1 : excp_id_2;
-assign id_shift_excp_1 = (id_deq == 2'd0) ? excp_id_1 : (id_deq == 2'd1) ? excp_id_2 : 13'b0;
-assign id_shift_excp_2 = (id_deq == 2'd0) ? excp_id_2 : 13'b0;
-assign id_shift_pred_0 = (id_deq == 2'd0) ? pred_id_0 : (id_deq == 2'd1) ? pred_id_1 : pred_id_2;
-assign id_shift_pred_1 = (id_deq == 2'd0) ? pred_id_1 : (id_deq == 2'd1) ? pred_id_2 : 1'b0;
-assign id_shift_pred_2 = (id_deq == 2'd0) ? pred_id_2 : 1'b0;
-assign id_shift_bht_0  = (id_deq == 2'd0) ? bht_id_0  : (id_deq == 2'd1) ? bht_id_1  : bht_id_2;
-assign id_shift_bht_1  = (id_deq == 2'd0) ? bht_id_1  : (id_deq == 2'd1) ? bht_id_2  : 2'b0;
-assign id_shift_bht_2  = (id_deq == 2'd0) ? bht_id_2  : 2'b0;
-assign id_shift_bht_idx_0 = (id_deq == 2'd0) ? bht_idx_id_0 : (id_deq == 2'd1) ? bht_idx_id_1 : bht_idx_id_2;
-assign id_shift_bht_idx_1 = (id_deq == 2'd0) ? bht_idx_id_1 : (id_deq == 2'd1) ? bht_idx_id_2 : 12'b0;
-assign id_shift_bht_idx_2 = (id_deq == 2'd0) ? bht_idx_id_2 : 12'b0;
-assign id_shift_ptgt_0 = (id_deq == 2'd0) ? pred_tgt_id_0 : (id_deq == 2'd1) ? pred_tgt_id_1 : pred_tgt_id_2;
-assign id_shift_ptgt_1 = (id_deq == 2'd0) ? pred_tgt_id_1 : (id_deq == 2'd1) ? pred_tgt_id_2 : 32'b0;
-assign id_shift_ptgt_2 = (id_deq == 2'd0) ? pred_tgt_id_2 : 32'b0;
+assign idq_fill_pl_0 = {idq_fill_pc_0, idq_fill_inst_0, idq_fill_excp_0,
+                        idq_fill_pred_0, idq_fill_bht_0, idq_fill_bht_idx_0,
+                        idq_fill_ptgt_0};
+assign idq_fill_pl_1 = {idq_fill_pc_1, idq_fill_inst_1, idq_fill_excp_1,
+                        idq_fill_pred_1, idq_fill_bht_1, idq_fill_bht_idx_1,
+                        idq_fill_ptgt_1};
 
-assign id_shift_valid = {cur_valid_2[ID], cur_valid_1[ID], cur_valid_0[ID]} >> id_deq;
+assign idq_shift_pl_0 = (idq_deq == 2'd0) ? idq_pl_0 :
+                        (idq_deq == 2'd1) ? idq_pl_1 : {IDP_W{1'b0}};
+assign idq_shift_pl_1 = (idq_deq == 2'd0) ? idq_pl_1 : {IDP_W{1'b0}};
+assign idq_shift_v0   = (idq_deq == 2'd0) ? cur_valid_0[ID] :
+                        (idq_deq == 2'd1) ? cur_valid_1[ID] : 1'b0;
+assign idq_shift_v1   = (idq_deq == 2'd0) ? cur_valid_1[ID] : 1'b0;
 
-// the incoming pair (for an exception only one nop = andi $r0, $r0, 0)
-assign id_fill_pc_0   = pc_0[IF];
-assign id_fill_inst_0 = adef_if ? 32'h0340_0000 : inst_rdata_0; // only adef should overwrite inst
-assign id_fill_excp_0 = if_excp_cause;
-assign id_fill_pc_1   = {pc_0[IF][31:6], pc_0[IF][5:0] + 6'h4};
-assign id_fill_inst_1 = inst_rdata_1;
-assign id_fill_excp_1 = 13'h0;
-// A refill-streamed word is fetched sequentially from the fill buffer, not
-// through the pre-IF/BP fetch.  Its actual next fetch is the sequential word,
-// so the prediction carried to the branch unit must be 0.  If we used a taken
-// prediction here, a taken branch would resolve with miss=0 and the sequential
-// fall-through words already streamed would commit.
-//
-// The BHT/target metadata is dropped as well.  While streaming, the BP lookup
-// address is the speculative nextpc (and can be one word ahead during bubbles),
-// so it is not guaranteed to belong to the word being delivered; carrying it
-// could train the wrong BHT entry.  Normal fetches still carry their own
-// fetch-time metadata.
-assign id_fill_pred_0 = id_fill_seq ? 1'b0 : if_pred_0_eff;
-assign id_fill_pred_1 = id_fill_seq ? 1'b0 : if_pred_1_eff;
-assign id_fill_bht_0  = id_fill_seq ? 2'b0 : if_bht_0_eff;
-assign id_fill_bht_1  = id_fill_seq ? 2'b0 : if_bht_1_eff;
-assign id_fill_bht_idx_0 = id_fill_seq ? 12'b0 : if_bht_idx_0_eff;
-assign id_fill_bht_idx_1 = id_fill_seq ? 12'b0 : if_bht_idx_1_eff;
-assign id_fill_ptgt_0 = id_fill_seq ? 32'b0 : if_tgt_0_eff;
-assign id_fill_ptgt_1 = id_fill_seq ? 32'b0 : if_tgt_1_eff;
-
-// slot next_valid: everything from id_tail up is the freed tail, filled with
-// the fetched pair (the second half may be the bubble)
-assign id_next_valid_0 = (id_tail == 2'd0) ? id_fill_0 : id_shift_valid[0];
-assign id_next_valid_1 = (id_tail == 2'd0) ? id_fill_1 :
-                         (id_tail == 2'd1) ? id_fill_0 : id_shift_valid[1];
-assign id_next_valid_2 = (id_tail == 2'd0) ? 1'b0 :
-                         (id_tail == 2'd1) ? id_fill_1 : id_shift_valid[2];
+assign idq_next_valid_0 = (idq_tail == 2'd0) ? idq_fill_0 : idq_shift_v0;
+assign idq_next_valid_1 = (idq_tail == 2'd0) ? idq_fill_1 : idq_shift_v1;
 
 always @(posedge clk) begin
-    case (id_tail)
-        2'd0: begin
-            pc_0[ID]  <= id_fill_pc_0;
-            inst_id_0 <= id_fill_inst_0;
-            excp_id_0 <= id_fill_excp_0;
+    if (reset) begin
+        idq_pl_0 <= {IDP_W{1'b0}};
+        idq_pl_1 <= {IDP_W{1'b0}};
+    end
+    else begin
+        idq_pl_0 <= idq_fill_0 ? idq_fill_pl_0 : idq_shift_pl_0;
+        idq_pl_1 <= idq_fill_1 ? idq_fill_pl_1 : idq_shift_pl_1;
+    end
+end
 
-            pc_1[ID]  <= id_fill_pc_1;
-            inst_id_1 <= id_fill_inst_1;
-            excp_id_1 <= id_fill_excp_1;
+// ===========================================================================
+// IS queue (3 slots): forwarding + execute + issue
+// ---------------------------------------------------------------------------
+// Occupancy is always compacted (lane0, then lane1, then the storage slot).
+// is_deq is the number of instructions that leave to MEM this cycle; the ID
+// side may refill the freed tail with 0/1/2 decoded bundles.
+// ===========================================================================
+assign is_occ = {1'b0, cur_valid_0[IS]} + {1'b0, cur_valid_1[IS]}
+              + {1'b0, cur_valid_2[IS]};
+assign is_deq = {1'b0, id_issue_0} + {1'b0, id_issue_1} + {1'b0, id_inject};
+assign is_tail = is_occ - is_deq;
+assign is_free = 2'd3 - is_tail;
+// the IS queue can take at most the whole ID occupancy (1 or 2)
+assign idq_deq = (idq_occ == 2'd0 || is_free == 2'd0) ? 2'd0 :
+                 (idq_occ == 2'd2 && is_free >= 2'd2) ? 2'd2 : 2'd1;
 
-            pc_2      <= 32'b0;
-            inst_id_2 <= 32'h0340_0000; // nop
-            excp_id_2 <= 13'b0;
+assign is_fill = (idq_deq != 2'd0);
 
-            pred_id_0 <= id_fill_pred_0;
-            pred_id_1 <= id_fill_pred_1;
-            pred_id_2 <= 1'b0;
-            bht_id_0  <= id_fill_bht_0;
-            bht_id_1  <= id_fill_bht_1;
-            bht_id_2  <= 2'b0;
-            bht_idx_id_0 <= id_fill_bht_idx_0;
-            bht_idx_id_1 <= id_fill_bht_idx_1;
-            bht_idx_id_2 <= 12'b0;
-            pred_tgt_id_0 <= id_fill_ptgt_0;
-            pred_tgt_id_1 <= id_fill_ptgt_1;
-            pred_tgt_id_2 <= 32'b0;
-        end
-        2'd1: begin
-            pc_0[ID]  <= id_shift_pc_0;
-            inst_id_0 <= id_shift_inst_0;
-            excp_id_0 <= id_shift_excp_0;
+// decoded bundle + RF operand sample handed over from ID
+wire [ISP_W-1:0] idq_ispl_0, idq_ispl_1;
+assign idq_ispl_0 = {1'b0, idq_pc_0, (idq_excp_0 | idq_d0_excp), idq_pred_0,
+                     idq_bht_0, idq_bht_idx_0, idq_ptgt_0,
+                     idq_d0_alu_op, idq_d0_md_op, idq_d0_src1_used, idq_d0_src2_used,
+                     idq_d0_src1_is_pc, idq_d0_src2_is_imm, idq_d0_csr_mask_ones,
+                     idq_d0_imm, idq_d0_raddr1, idq_d0_raddr2,
+                     idq_rdata1_0, idq_rdata2_0, idq_d0_gr_we, idq_d0_dest,
+                     idq_d0_res_mem, idq_d0_mem_we, idq_d0_mem_en, idq_d0_mem_zext,
+                     idq_d0_mem_size, idq_d0_csr_num, idq_d0_csr_ctl,
+                     idq_d0_tlb_op, idq_d0_invtlb_op, idq_d0_cacop, idq_d0_cacop_code,
+                     idq_d0_br_is, idq_d0_br_cond, idq_d0_br_base_rj, idq_d0_br_call,
+                     idq_d0_br_ret, idq_d0_br_op, idq_d0_br_offs,
+                     idq_d0_alu_only, idq_d0_slot1_legal, idq_d0_alu_mul,
+                     1'b0, 32'b0, 1'b0, 32'b0};
+assign idq_ispl_1 = {1'b0, idq_pc_1, (idq_excp_1 | idq_d1_excp), idq_pred_1,
+                     idq_bht_1, idq_bht_idx_1, idq_ptgt_1,
+                     idq_d1_alu_op, idq_d1_md_op, idq_d1_src1_used, idq_d1_src2_used,
+                     idq_d1_src1_is_pc, idq_d1_src2_is_imm, idq_d1_csr_mask_ones,
+                     idq_d1_imm, idq_d1_raddr1, idq_d1_raddr2,
+                     idq_rdata1_1, idq_rdata2_1, idq_d1_gr_we, idq_d1_dest,
+                     idq_d1_res_mem, idq_d1_mem_we, idq_d1_mem_en, idq_d1_mem_zext,
+                     idq_d1_mem_size, idq_d1_csr_num, idq_d1_csr_ctl,
+                     idq_d1_tlb_op, idq_d1_invtlb_op, idq_d1_cacop, idq_d1_cacop_code,
+                     idq_d1_br_is, idq_d1_br_cond, idq_d1_br_base_rj, idq_d1_br_call,
+                     idq_d1_br_ret, idq_d1_br_op, idq_d1_br_offs,
+                     idq_d1_alu_only, idq_d1_slot1_legal, idq_d1_alu_mul,
+                     1'b0, 32'b0, 1'b0, 32'b0};
+assign is_fill_pl_0 = idq_ispl_0;
+assign is_fill_pl_1 = idq_ispl_1;
 
-            pc_1[ID]  <= id_fill_pc_0;
-            inst_id_1 <= id_fill_inst_0;
-            excp_id_1 <= id_fill_excp_0;
+assign is_shift_pl_0 = (is_deq == 2'd0) ? is_pl_0_upd :
+                       (is_deq == 2'd1) ? is_pl_1_upd : is_pl_2_upd;
+assign is_shift_pl_1 = (is_deq == 2'd0) ? is_pl_1_upd :
+                       (is_deq == 2'd1) ? is_pl_2_upd : {ISP_W{1'b0}};
+assign is_shift_pl_2 = (is_deq == 2'd0) ? is_pl_2_upd : {ISP_W{1'b0}};
+assign is_shift_valid = {cur_valid_2[IS], cur_valid_1[IS], cur_valid_0[IS]} >> is_deq;
+wire is_shift_v0 = is_shift_valid[0];
+wire is_shift_v1 = is_shift_valid[1];
+wire is_shift_v2 = is_shift_valid[2];
 
-            pc_2      <= id_fill_pc_1;
-            inst_id_2 <= id_fill_inst_1;
-            excp_id_2 <= id_fill_excp_1;
+assign is_next_valid_0 = (is_tail == 2'd0) ? (idq_deq != 2'd0) : is_shift_v0;
+assign is_next_valid_1 = (is_tail == 2'd0) ? (idq_deq == 2'd2) :
+                         (is_tail == 2'd1) ? (idq_deq != 2'd0) : is_shift_v1;
+assign is_next_valid_2 = (is_tail == 2'd0) ? 1'b0 :
+                         (is_tail == 2'd1) ? (idq_deq == 2'd2) :
+                         (is_tail == 2'd2) ? (idq_deq == 2'd1) : is_shift_v2;
 
-            pred_id_0 <= id_shift_pred_0;
-            pred_id_1 <= id_fill_pred_0;
-            pred_id_2 <= id_fill_pred_1;
-            bht_id_0  <= id_shift_bht_0;
-            bht_id_1  <= id_fill_bht_0;
-            bht_id_2  <= id_fill_bht_1;
-            bht_idx_id_0 <= id_shift_bht_idx_0;
-            bht_idx_id_1 <= id_fill_bht_idx_0;
-            bht_idx_id_2 <= id_fill_bht_idx_1;
-            pred_tgt_id_0 <= id_shift_ptgt_0;
-            pred_tgt_id_1 <= id_fill_ptgt_0;
-            pred_tgt_id_2 <= id_fill_ptgt_1;
-        end
-        default: begin  // 2'd2 or 2'd3
-            pc_0[ID]  <= id_shift_pc_0;
-            inst_id_0 <= id_shift_inst_0;
-            excp_id_0 <= id_shift_excp_0;
-
-            pc_1[ID]  <= id_shift_pc_1;
-            inst_id_1 <= id_shift_inst_1;
-            excp_id_1 <= id_shift_excp_1;
-
-            pc_2      <= id_shift_pc_2;
-            inst_id_2 <= id_shift_inst_2;
-            excp_id_2 <= id_shift_excp_2;
-
-            pred_id_0 <= id_shift_pred_0;
-            pred_id_1 <= id_shift_pred_1;
-            pred_id_2 <= id_shift_pred_2;
-            bht_id_0  <= id_shift_bht_0;
-            bht_id_1  <= id_shift_bht_1;
-            bht_id_2  <= id_shift_bht_2;
-            bht_idx_id_0 <= id_shift_bht_idx_0;
-            bht_idx_id_1 <= id_shift_bht_idx_1;
-            bht_idx_id_2 <= id_shift_bht_idx_2;
-            pred_tgt_id_0 <= id_shift_ptgt_0;
-            pred_tgt_id_1 <= id_shift_ptgt_1;
-            pred_tgt_id_2 <= id_shift_ptgt_2;
-        end
-    endcase
+always @(posedge clk) begin
+    if (reset) begin
+        is_pl_0 <= {ISP_W{1'b0}};
+        is_pl_1 <= {ISP_W{1'b0}};
+        is_pl_2 <= {ISP_W{1'b0}};
+    end
+    else begin
+        case (is_tail)
+            2'd0: begin
+                is_pl_0 <= (idq_deq != 2'd0) ? is_fill_pl_0 : is_shift_pl_0;
+                is_pl_1 <= (idq_deq == 2'd2) ? is_fill_pl_1 : is_shift_pl_1;
+                is_pl_2 <= is_shift_pl_2;
+            end
+            2'd1: begin
+                is_pl_0 <= is_shift_pl_0;
+                is_pl_1 <= (idq_deq != 2'd0) ? is_fill_pl_0 : is_shift_pl_1;
+                is_pl_2 <= (idq_deq == 2'd2) ? is_fill_pl_1 : is_shift_pl_2;
+            end
+            2'd2: begin
+                is_pl_0 <= is_shift_pl_0;
+                is_pl_1 <= is_shift_pl_1;
+                is_pl_2 <= (idq_deq == 2'd1) ? is_fill_pl_0 : is_shift_pl_2;
+            end
+            default: begin
+                is_pl_0 <= is_shift_pl_0;
+                is_pl_1 <= is_shift_pl_1;
+                is_pl_2 <= is_shift_pl_2;
+            end
+        endcase
+    end
 end
 
 // ===========================================================================
@@ -1013,303 +1139,183 @@ always @(posedge clk) begin
 end
 
 // ===========================================================================
-// ID: slot 0, full decode
+// ID: two full decoders (slot 0 / slot 1) + RF read addresses
 // ===========================================================================
+decode_full u_dec_id0(
+    .inst          (idq_inst_0),
+    .alu_op        (idq_d0_alu_op),
+    .md_op         (idq_d0_md_op),
+    .src1_used     (idq_d0_src1_used),
+    .src2_used     (idq_d0_src2_used),
+    .src1_is_pc    (idq_d0_src1_is_pc),
+    .src2_is_imm   (idq_d0_src2_is_imm),
+    .csr_mask_ones (idq_d0_csr_mask_ones),
+    .imm           (idq_d0_imm),
+    .rf_raddr1     (idq_d0_raddr1),
+    .rf_raddr2     (idq_d0_raddr2),
+    .gr_we         (idq_d0_gr_we),
+    .dest          (idq_d0_dest),
+    .res_from_mem  (idq_d0_res_mem),
+    .mem_we        (idq_d0_mem_we),
+    .mem_en        (idq_d0_mem_en),
+    .mem_zext      (idq_d0_mem_zext),
+    .mem_size      (idq_d0_mem_size),
+    .csr_num       (idq_d0_csr_num),
+    .csr_ctl       (idq_d0_csr_ctl),
+    .tlb_op        (idq_d0_tlb_op),
+    .invtlb_op     (idq_d0_invtlb_op),
+    .cacop         (idq_d0_cacop),
+    .cacop_code    (idq_d0_cacop_code),
+    .excp_decode   (idq_d0_excp),
+    .br_is         (idq_d0_br_is),
+    .br_cond       (idq_d0_br_cond),
+    .br_base_is_rj (idq_d0_br_base_rj),
+    .br_call       (idq_d0_br_call),
+    .br_ret        (idq_d0_br_ret),
+    .br_op         (idq_d0_br_op),
+    .br_offs       (idq_d0_br_offs),
+    .alu_only      (idq_d0_alu_only),
+    .slot1_legal   (idq_d0_slot1_legal),
+    .alu_mul       (idq_d0_alu_mul)
+);
 
-assign id_excp_cause_0 = excp_id_0 | id_excp_decode_0;
-
-assign op_31_26  = inst_id_0[31:26];
-assign op_25_22  = inst_id_0[25:22];
-assign op_21_20  = inst_id_0[21:20];
-assign op_19_15  = inst_id_0[19:15];
-
-assign rd   = inst_rdcntid ? inst_id_0[9:5] : inst_id_0[4:0];
-assign rj   = inst_id_0[ 9: 5];
-assign rk   = inst_id_0[14:10];
-
-assign i12  = inst_id_0[21:10];
-assign i20  = inst_id_0[24: 5];
-assign i16  = inst_id_0[25:10];
-assign i26  = {inst_id_0[ 9: 0], inst_id_0[25:10]};
-
-decoder_6_64 u_dec0(.in(op_31_26 ), .out(op_31_26_d ));
-decoder_4_16 u_dec1(.in(op_25_22 ), .out(op_25_22_d ));
-decoder_2_4  u_dec2(.in(op_21_20 ), .out(op_21_20_d ));
-decoder_5_32 u_dec3(.in(op_19_15 ), .out(op_19_15_d ));
-
-assign inst_add_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h00];
-assign inst_sub_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h02];
-assign inst_slt    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h04];
-assign inst_sltu   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h05];
-assign inst_nor    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h08];
-assign inst_and    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h09];
-assign inst_or     = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0a];
-assign inst_xor    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0b];
-assign inst_slli_w = op_31_26_d[6'h00] & op_25_22_d[4'h1] & op_21_20_d[2'h0] & op_19_15_d[5'h01];
-assign inst_srli_w = op_31_26_d[6'h00] & op_25_22_d[4'h1] & op_21_20_d[2'h0] & op_19_15_d[5'h09];
-assign inst_srai_w = op_31_26_d[6'h00] & op_25_22_d[4'h1] & op_21_20_d[2'h0] & op_19_15_d[5'h11];
-assign inst_addi_w = op_31_26_d[6'h00] & op_25_22_d[4'ha];
-assign inst_ld_w   = op_31_26_d[6'h0a] & op_25_22_d[4'h2];
-assign inst_st_w   = op_31_26_d[6'h0a] & op_25_22_d[4'h6];
-assign inst_jirl   = op_31_26_d[6'h13];
-assign inst_b      = op_31_26_d[6'h14];
-assign inst_bl     = op_31_26_d[6'h15];
-assign inst_beq    = op_31_26_d[6'h16];
-assign inst_bne    = op_31_26_d[6'h17];
-assign inst_lu12i_w= op_31_26_d[6'h05] & ~ inst_id_0[25];
-
-assign inst_slti     = op_31_26_d[6'h00] & op_25_22_d[4'h8];
-assign inst_sltui    = op_31_26_d[6'h00] & op_25_22_d[4'h9];
-assign inst_andi     = op_31_26_d[6'h00] & op_25_22_d[4'hd];
-assign inst_ori      = op_31_26_d[6'h00] & op_25_22_d[4'he];
-assign inst_xori     = op_31_26_d[6'h00] & op_25_22_d[4'hf];
-assign inst_sll_w    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0e];
-assign inst_srl_w    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0f];
-assign inst_sra_w    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h10];
-assign inst_pcaddu12i= op_31_26_d[6'h07];
-
-assign inst_mul_w    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h18];
-assign inst_mulh_w   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h19];
-assign inst_mulh_wu  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h1a];
-assign inst_div_w    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h00];
-assign inst_mod_w    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h01];
-assign inst_div_wu   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h02];
-assign inst_mod_wu   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h03];
-
-assign inst_blt   = op_31_26_d[6'h18];
-assign inst_bge   = op_31_26_d[6'h19];
-assign inst_bltu  = op_31_26_d[6'h1a];
-assign inst_bgeu  = op_31_26_d[6'h1b];
-assign inst_ld_b  = op_31_26_d[6'h0a] & op_25_22_d[4'h0];
-assign inst_ld_h  = op_31_26_d[6'h0a] & op_25_22_d[4'h1];
-assign inst_st_b  = op_31_26_d[6'h0a] & op_25_22_d[4'h4];
-assign inst_st_h  = op_31_26_d[6'h0a] & op_25_22_d[4'h5];
-assign inst_ld_bu = op_31_26_d[6'h0a] & op_25_22_d[4'h8];
-assign inst_ld_hu = op_31_26_d[6'h0a] & op_25_22_d[4'h9];
-
-assign inst_csr_any = op_31_26_d[6'h01] & ~ inst_id_0[25] & ~ inst_id_0[24];
-assign inst_csrrd   = inst_csr_any & (inst_id_0[9:5] == 5'd0);
-assign inst_csrwr   = inst_csr_any & (inst_id_0[9:5] == 5'd1);
-assign inst_csrxchg = inst_csr_any & ~ inst_csrrd & ~ inst_csrwr;
-assign inst_ertn    = op_31_26_d[6'h01] & inst_id_0[25] & ~ inst_id_0[24] & op_19_15_d[5'h10]
-                    & (inst_id_0[14:10] == 5'b01110);
-assign inst_idle    = op_31_26_d[6'h01] & inst_id_0[25] & ~ inst_id_0[24] & op_19_15_d[5'h11];
-assign inst_tlbsrch = op_31_26_d[6'h01] & inst_id_0[25] & ~ inst_id_0[24] & op_19_15_d[5'h10]
-                    & (inst_id_0[14:10] == 5'b01010);
-assign inst_tlbrd   = op_31_26_d[6'h01] & inst_id_0[25] & ~ inst_id_0[24] & op_19_15_d[5'h10]
-                    & (inst_id_0[14:10] == 5'b01011);
-assign inst_tlbwr   = op_31_26_d[6'h01] & inst_id_0[25] & ~ inst_id_0[24] & op_19_15_d[5'h10]
-                    & (inst_id_0[14:10] == 5'b01100);
-assign inst_tlbfill = op_31_26_d[6'h01] & inst_id_0[25] & ~ inst_id_0[24] & op_19_15_d[5'h10]
-                    & (inst_id_0[14:10] == 5'b01101);
-assign inst_invtlb  = op_31_26_d[6'h01] & inst_id_0[25] & ~ inst_id_0[24] & op_19_15_d[5'h13];
-assign inst_tlb_any = inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill | inst_invtlb;
-
-// cacop code, rj, si12  (opcode 0000 0110 00; code[2:0]: 0 icache / 1 dcache,
-// code[4:3]: 0 store tag / 1 index invalidate / 2 hit invalidate)
-assign inst_cacop_0    = op_31_26_d[6'h01] & op_25_22_d[4'h8];
-assign id_cacop_code_0 = inst_id_0[4:0];
-
-assign inst_syscall = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h16];
-assign inst_break   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h14];
-
-assign inst_rdcntvl_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00]
-                      & (inst_id_0[14:10] == 5'b11000) & (inst_id_0[9:5] == 5'd0);
-assign inst_rdcntvh_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00]
-                      & (inst_id_0[14:10] == 5'b11001) & (inst_id_0[9:5] == 5'd0);
-assign inst_rdcntid   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00]
-                      & (inst_id_0[14:10] == 5'b11000) & (inst_id_0[4:0] == 5'd0) & ~ inst_rdcntvl_w;
-
-assign inst_ine = ~ (inst_lu12i_w | inst_add_w | inst_sub_w | inst_slt | inst_sltu
-                   | inst_nor | inst_and | inst_or | inst_xor
-                   | inst_slli_w | inst_srli_w | inst_srai_w
-                   | inst_addi_w | inst_ld_w | inst_st_w | inst_jirl | inst_b | inst_bl
-                   | inst_beq | inst_bne
-                   | inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori
-                   | inst_sll_w | inst_srl_w | inst_sra_w | inst_pcaddu12i
-                   | inst_mul_w | inst_mulh_w | inst_mulh_wu
-                   | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu
-                   | inst_blt | inst_bge | inst_bltu | inst_bgeu
-                   | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu
-                   | inst_st_b | inst_st_h
-                   | inst_csr_any | inst_ertn | inst_syscall | inst_break | inst_idle
-                   | inst_tlb_any | inst_cacop_0
-                   | inst_rdcntvl_w | inst_rdcntvh_w | inst_rdcntid);
-
-assign id_src1_used_0 = inst_add_w | inst_sub_w | inst_slt | inst_sltu
-                  | inst_and | inst_or | inst_nor | inst_xor
-                  | inst_slli_w | inst_srli_w | inst_srai_w | inst_addi_w
-                  | inst_ld_w | inst_st_w | inst_beq | inst_bne | inst_jirl
-                  | inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori
-                  | inst_sll_w | inst_srl_w | inst_sra_w
-                  | inst_mul_w | inst_mulh_w | inst_mulh_wu
-                  | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu
-                  | inst_blt | inst_bge | inst_bltu | inst_bgeu
-                  | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu
-                  | inst_st_b | inst_st_h
-                  | inst_csrxchg
-                  | inst_invtlb | inst_cacop_0;
-assign id_src2_used_0 = inst_add_w | inst_sub_w | inst_slt | inst_sltu
-                  | inst_and | inst_or | inst_nor | inst_xor
-                  | inst_st_w | inst_beq | inst_bne
-                  | inst_sll_w | inst_srl_w | inst_sra_w
-                  | inst_mul_w | inst_mulh_w | inst_mulh_wu
-                  | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu
-                  | inst_blt | inst_bge | inst_bltu | inst_bgeu
-                  | inst_st_b | inst_st_h
-                  | inst_csrwr | inst_csrxchg
-                  | inst_invtlb;
-
-assign id_alu_op_0[ 0] = inst_add_w | inst_addi_w | inst_ld_w | inst_st_w
-                  | inst_jirl | inst_bl | inst_pcaddu12i
-                  | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu
-                  | inst_st_b | inst_st_h
-                  | inst_cacop_0;                          // cacop address = rj + si12
-assign id_alu_op_0[ 1] = inst_sub_w;
-assign id_alu_op_0[ 2] = inst_slt | inst_slti;
-assign id_alu_op_0[ 3] = inst_sltu | inst_sltui;
-assign id_alu_op_0[ 4] = inst_and | inst_andi;
-assign id_alu_op_0[ 5] = inst_nor;
-assign id_alu_op_0[ 6] = inst_or | inst_ori;
-assign id_alu_op_0[ 7] = inst_xor | inst_xori;
-assign id_alu_op_0[ 8] = inst_slli_w | inst_sll_w;
-assign id_alu_op_0[ 9] = inst_srli_w | inst_srl_w;
-assign id_alu_op_0[10] = inst_srai_w | inst_sra_w;
-assign id_alu_op_0[11] = inst_lu12i_w;
-
-assign id_md_op_0[MUL_W]   = inst_mul_w;
-assign id_md_op_0[MULH_W]  = inst_mulh_w;
-assign id_md_op_0[MULH_WU] = inst_mulh_wu;
-assign id_md_op_0[DIV_W]   = inst_div_w;
-assign id_md_op_0[MOD_W]   = inst_mod_w;
-assign id_md_op_0[DIV_WU]  = inst_div_wu;
-assign id_md_op_0[MOD_WU]  = inst_mod_wu;
-
-assign id_res_from_mem_0 = inst_ld_w | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu;
-assign id_mem_we_0       = inst_st_w | inst_st_b | inst_st_h;
-assign id_mem_en_0       = id_mem_we_0 | id_res_from_mem_0;
-assign id_mem_size_0[SIZE_BYTE] = inst_ld_b | inst_ld_bu | inst_st_b;
-assign id_mem_size_0[SIZE_HALF] = inst_ld_h | inst_ld_hu | inst_st_h;
-assign id_mem_size_0[SIZE_WORD] = inst_ld_w | inst_st_w;
-assign id_mem_zext_0     = inst_ld_bu | inst_ld_hu;
-
-assign id_csr_num_0 = inst_rdcntid ? 14'h040 : inst_id_0[23:10];
-// hit-class cacop (code[4:3]=2, i.e. 0x10 / 0x11) is allowed at PLV3, every
-// other cacop is privileged
-assign id_csr_ctl_0[CSR_PRIV] = inst_csr_any | inst_ertn | inst_idle | inst_tlb_any
-                              | (inst_cacop_0 & ~ (inst_id_0[4] & ~ inst_id_0[3]));
-assign id_tlb_op_0 = {inst_invtlb, inst_tlbfill, inst_tlbwr, inst_tlbrd, inst_tlbsrch};
-assign id_csr_ctl_0[CSR_RD] = inst_csrrd | inst_csrwr | inst_csrxchg;
-assign id_csr_ctl_0[CSR_WE] = inst_csrwr | inst_csrxchg;
-assign id_csr_ctl_0[CSR_ERTN] = inst_ertn;
-assign id_csr_ctl_0[CSR_RDCNTVL] = inst_rdcntvl_w;
-assign id_csr_ctl_0[CSR_RDCNTVH] = inst_rdcntvh_w;
-assign id_csr_ctl_0[CSR_RDCNTID] = inst_rdcntid;
-assign id_csr_ctl_0[CSR_WB] = inst_csrrd | inst_csrwr | inst_csrxchg
-                            | inst_rdcntvl_w | inst_rdcntvh_w | inst_rdcntid;
-assign id_csr_ctl_0[CSR_EXCP] = | id_excp_cause_0;
-assign id_invtlb_op_0 = inst_id_0[4:0];
-assign id_csr_mask_ones_0 = inst_csrwr;
-
-assign id_excp_decode_0[EXCP_SYS]  = inst_syscall;
-assign id_excp_decode_0[EXCP_BRK]  = inst_break;
-assign id_excp_decode_0[EXCP_INE]  = inst_ine | (inst_invtlb & (inst_id_0[4:0] > 5'd6));
-assign id_excp_decode_0[EXCP_ADEF] = 1'b0;
-assign id_excp_decode_0[EXCP_ALE]  = 1'b0;
-assign id_excp_decode_0[EXCP_INT]  = 1'b0;
-assign id_excp_decode_0[EXCP_IPE]  = 1'b0;
-assign id_excp_decode_0[EXCP_TLBR] = 1'b0;
-assign id_excp_decode_0[EXCP_PIF]  = 1'b0;
-assign id_excp_decode_0[EXCP_PIL]  = 1'b0;
-assign id_excp_decode_0[EXCP_PIS]  = 1'b0;
-assign id_excp_decode_0[EXCP_PME]  = 1'b0;
-assign id_excp_decode_0[EXCP_PPI]  = 1'b0;
-
-assign id_gr_we_0 = ~inst_st_w & ~inst_beq & ~inst_bne & ~inst_b
-              & ~inst_st_b & ~inst_st_h
-              & ~inst_blt & ~inst_bge & ~inst_bltu & ~inst_bgeu
-              & ~inst_ertn & ~inst_syscall & ~inst_break & ~inst_idle
-              & ~inst_tlb_any & ~inst_cacop_0;
-assign id_dest_0 = inst_bl ? 5'd1 : rd;
-
-assign need_ui12  = inst_andi | inst_ori | inst_xori;
-assign need_si20  = inst_lu12i_w | inst_pcaddu12i;
-assign src2_is_4  = inst_jirl | inst_bl;
-
-assign id_imm_0 = src2_is_4 ? 32'h4                      :
-                  need_si20 ? {i20[19:0], 12'b0}         :
-                  need_ui12 ? {20'b0, i12[11:0]}         :
-                              {{20{i12[11]}}, i12[11:0]} ;
-
-assign br_offs_i26 = {{ 4{i26[25]}}, i26[25:0], 2'b0};
-assign br_offs_i16 = {{14{i16[15]}}, i16[15:0], 2'b0};
-
-assign src_reg_is_rd = inst_beq | inst_bne | inst_st_w | inst_st_b | inst_st_h
-                     | inst_blt | inst_bge | inst_bltu | inst_bgeu
-                     | inst_csrwr | inst_csrxchg;
-
-assign id_src1_is_pc_0  = inst_jirl | inst_bl | inst_pcaddu12i;
-assign id_src2_is_imm_0 = inst_slli_w | inst_srli_w | inst_srai_w
-                        | inst_addi_w | inst_slti | inst_sltui
-                        | inst_andi | inst_ori | inst_xori
-                        | inst_ld_w | inst_st_w
-                        | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu
-                        | inst_st_b | inst_st_h
-                        | inst_lu12i_w | inst_pcaddu12i
-                        | inst_jirl | inst_bl | inst_cacop_0;
-
-assign id_rf_raddr1_0 = rj;
-assign id_rf_raddr2_0 = src_reg_is_rd ? rd : rk;
-
-// ===========================================================================
-// ID: slot 1 decode (ALU / mul / branch)
-// ===========================================================================
-
-id_alu_mul_decoder u_decoder_slot1(
-    .inst        (inst_id_1       ),
-    .pred_taken  (pred_id_1       ),   // a predicted branch must go to slot 0
-    .legal       (id_legal_1      ),
-    .is_br       (id_is_br_1      ),
-    .br_op       (id_br_op_1      ),
-    .br_base_is_rj (id_br_base_is_rj_1),
-    .br_offs     (id_br_offs_1    ),
-    .gr_we       (id_gr_we_1      ),
-    .alu_op      (id_alu_op_1     ),
-    .md_op       (id_md_op_1      ),
-    .dest        (id_dest_1       ),
-    .rf_raddr1   (id_rf_raddr1_1  ),
-    .rf_raddr2   (id_rf_raddr2_1  ),
-    .src1_used   (id_src1_used_1  ),
-    .src2_used   (id_src2_used_1  ),
-    .src1_is_pc  (id_src1_is_pc_1 ),
-    .src2_is_imm (id_src2_is_imm_1),
-    .imm         (id_imm_1        ),
-    .is_call     (id_br_call_1    ),
-    .is_ret      (id_br_ret_1     )
+decode_full u_dec_id1(
+    .inst          (idq_inst_1),
+    .alu_op        (idq_d1_alu_op),
+    .md_op         (idq_d1_md_op),
+    .src1_used     (idq_d1_src1_used),
+    .src2_used     (idq_d1_src2_used),
+    .src1_is_pc    (idq_d1_src1_is_pc),
+    .src2_is_imm   (idq_d1_src2_is_imm),
+    .csr_mask_ones (idq_d1_csr_mask_ones),
+    .imm           (idq_d1_imm),
+    .rf_raddr1     (idq_d1_raddr1),
+    .rf_raddr2     (idq_d1_raddr2),
+    .gr_we         (idq_d1_gr_we),
+    .dest          (idq_d1_dest),
+    .res_from_mem  (idq_d1_res_mem),
+    .mem_we        (idq_d1_mem_we),
+    .mem_en        (idq_d1_mem_en),
+    .mem_zext      (idq_d1_mem_zext),
+    .mem_size      (idq_d1_mem_size),
+    .csr_num       (idq_d1_csr_num),
+    .csr_ctl       (idq_d1_csr_ctl),
+    .tlb_op        (idq_d1_tlb_op),
+    .invtlb_op     (idq_d1_invtlb_op),
+    .cacop         (idq_d1_cacop),
+    .cacop_code    (idq_d1_cacop_code),
+    .excp_decode   (idq_d1_excp),
+    .br_is         (idq_d1_br_is),
+    .br_cond       (idq_d1_br_cond),
+    .br_base_is_rj (idq_d1_br_base_rj),
+    .br_call       (idq_d1_br_call),
+    .br_ret        (idq_d1_br_ret),
+    .br_op         (idq_d1_br_op),
+    .br_offs       (idq_d1_br_offs),
+    .alu_only      (idq_d1_alu_only),
+    .slot1_legal   (idq_d1_slot1_legal),
+    .alu_mul       (idq_d1_alu_mul)
 );
 
 // ===========================================================================
-// ID: is slot 1 co-issue ok signal generate
+// IS: unpack the two executing slots and derive the old id_* names
 // ===========================================================================
+wire [31:0] is_pc_0, is_pc_1;
+wire [12:0] is_excp_0, is_excp_1;
+wire        pred_id_0, pred_id_1;
+wire [ 1:0] bht_id_0, bht_id_1;
+wire [12:0] id_excp_cause_1 = is_excp_1;
+// compatibility alias used by the local co-issue testbench
+wire [12:0] excp_id_1 = is_excp_1;
+wire [11:0] bht_idx_id_0, bht_idx_id_1;
+wire [31:0] pred_tgt_id_0, pred_tgt_id_1;
 
-// a CSR-class instruction is never executed in parallel with anything else
-assign id_csr_block_0 = inst_csr_any | inst_ertn | inst_idle | inst_tlb_any | inst_cacop_0
-                      | inst_rdcntvl_w | inst_rdcntvh_w | inst_rdcntid;
-// every CSR-class instruction serializes the instruction behind it until its
-// WB cycle is done (the CSR read itself now happens in MEM)
-assign id_csr_ctl_0[CSR_SER] = id_csr_block_0;
+assign is_pc_0 = is_pl_0[ISP_PC_H:ISP_PC_L];
+assign is_pc_1 = is_pl_1[ISP_PC_H:ISP_PC_L];
+assign is_excp_0 = is_pl_0[ISP_EXCP_H:ISP_EXCP_L];
+assign is_excp_1 = is_pl_1[ISP_EXCP_H:ISP_EXCP_L];
+assign pred_id_0 = is_pl_0[ISP_PRED_H:ISP_PRED_L];
+assign pred_id_1 = is_pl_1[ISP_PRED_H:ISP_PRED_L];
+assign bht_id_0  = is_pl_0[ISP_BHT_H:ISP_BHT_L];
+assign bht_id_1  = is_pl_1[ISP_BHT_H:ISP_BHT_L];
+assign bht_idx_id_0 = is_pl_0[ISP_BHTIDX_H:ISP_BHTIDX_L];
+assign bht_idx_id_1 = is_pl_1[ISP_BHTIDX_H:ISP_BHTIDX_L];
+assign pred_tgt_id_0 = is_pl_0[ISP_PTGT_H:ISP_PTGT_L];
+assign pred_tgt_id_1 = is_pl_1[ISP_PTGT_H:ISP_PTGT_L];
 
-// A slot-1 branch may only issue when slot 0 is not a branch and does not
-// carry a predicted-taken mark; everything else in slot 1 still co-issues.
+assign id_alu_op_0 = is_pl_0[ISP_ALU_OP_H:ISP_ALU_OP_L];
+assign id_md_op_0  = is_pl_0[ISP_MD_OP_H:ISP_MD_OP_L];
+assign id_src1_used_0 = is_pl_0[ISP_S1_USED_H:ISP_S1_USED_L];
+assign id_src2_used_0 = is_pl_0[ISP_S2_USED_H:ISP_S2_USED_L];
+assign id_src1_is_pc_0  = is_pl_0[ISP_S1_PC_H:ISP_S1_PC_L];
+assign id_src2_is_imm_0 = is_pl_0[ISP_S2_IMM_H:ISP_S2_IMM_L];
+assign id_csr_mask_ones_0 = is_pl_0[ISP_MASK_ONES_H:ISP_MASK_ONES_L];
+assign id_imm_0 = is_pl_0[ISP_IMM_H:ISP_IMM_L];
+assign id_rf_raddr1_0 = is_pl_0[ISP_RADDR1_H:ISP_RADDR1_L];
+assign id_rf_raddr2_0 = is_pl_0[ISP_RADDR2_H:ISP_RADDR2_L];
+assign id_rf_rdata1_0 = is_pl_0[ISP_RDATA1_H:ISP_RDATA1_L];
+assign id_rf_rdata2_0 = is_pl_0[ISP_RDATA2_H:ISP_RDATA2_L];
+assign id_gr_we_0 = is_pl_0[ISP_GR_WE_H:ISP_GR_WE_L];
+assign id_dest_0  = is_pl_0[ISP_DEST_H:ISP_DEST_L];
+assign id_res_from_mem_0 = is_pl_0[ISP_RES_MEM_H:ISP_RES_MEM_L];
+assign id_mem_we_0   = is_pl_0[ISP_MEM_WE_H:ISP_MEM_WE_L];
+assign id_mem_en_0   = is_pl_0[ISP_MEM_EN_H:ISP_MEM_EN_L];
+assign id_mem_zext_0 = is_pl_0[ISP_MEM_ZEXT_H:ISP_MEM_ZEXT_L];
+assign id_mem_size_0 = is_pl_0[ISP_MEM_SIZE_H:ISP_MEM_SIZE_L];
+assign id_csr_num_0  = is_pl_0[ISP_CSR_NUM_H:ISP_CSR_NUM_L];
+assign id_tlb_op_0   = is_pl_0[ISP_TLB_OP_H:ISP_TLB_OP_L];
+assign id_invtlb_op_0= is_pl_0[ISP_INVTLB_OP_H:ISP_INVTLB_OP_L];
+assign id_cacop_0    = is_pl_0[ISP_CACOP_H:ISP_CACOP_L];
+assign id_cacop_code_0 = is_pl_0[ISP_CACOP_CODE_H:ISP_CACOP_CODE_L];
+assign id_excp_cause_0 = is_excp_0;
+assign id_csr_ctl_0 = is_pl_0[ISP_CSR_CTL_H:ISP_CSR_CTL_L]
+                    | ((| id_excp_cause_0) ? (10'h1 << CSR_EXCP) : 10'h0);
+assign id_csr_block_0 = id_csr_ctl_0[CSR_SER];
+assign id_alu_only_0 = is_pl_0[ISP_ALU_ONLY_H:ISP_ALU_ONLY_L] & ~ (| id_excp_cause_0);
+assign id_br_is_0   = is_pl_0[ISP_BR_IS_H:ISP_BR_IS_L];
+assign id_br_cond_0 = is_pl_0[ISP_BR_COND_H:ISP_BR_COND_L];
+assign id_br_call_0 = is_pl_0[ISP_BR_CALL_H:ISP_BR_CALL_L];
+assign id_br_ret_0  = is_pl_0[ISP_BR_RET_H:ISP_BR_RET_L];
+assign id_br_op_0   = is_pl_0[ISP_BR_OP_H:ISP_BR_OP_L];
+assign id_br_offs_0 = is_pl_0[ISP_BR_OFFS_H:ISP_BR_OFFS_L];
+assign id_br_type_0 = id_br_call_0 ? BP_CALL :
+                      id_br_ret_0  ? BP_RET  :
+                      id_br_cond_0 ? BP_COND : BP_UNC;
+
+assign id_alu_op_1 = is_pl_1[ISP_ALU_OP_H:ISP_ALU_OP_L];
+assign id_md_op_1  = is_pl_1[ISP_MD_OP_H:ISP_MD_OP_L];
+assign id_src1_used_1 = is_pl_1[ISP_S1_USED_H:ISP_S1_USED_L];
+assign id_src2_used_1 = is_pl_1[ISP_S2_USED_H:ISP_S2_USED_L];
+assign id_src1_is_pc_1  = is_pl_1[ISP_S1_PC_H:ISP_S1_PC_L];
+assign id_src2_is_imm_1 = is_pl_1[ISP_S2_IMM_H:ISP_S2_IMM_L];
+assign id_imm_1 = is_pl_1[ISP_IMM_H:ISP_IMM_L];
+assign id_rf_raddr1_1 = is_pl_1[ISP_RADDR1_H:ISP_RADDR1_L];
+assign id_rf_raddr2_1 = is_pl_1[ISP_RADDR2_H:ISP_RADDR2_L];
+assign id_rf_rdata1_1 = is_pl_1[ISP_RDATA1_H:ISP_RDATA1_L];
+assign id_rf_rdata2_1 = is_pl_1[ISP_RDATA2_H:ISP_RDATA2_L];
+assign id_gr_we_1 = is_pl_1[ISP_GR_WE_H:ISP_GR_WE_L];
+assign id_dest_1  = is_pl_1[ISP_DEST_H:ISP_DEST_L];
+assign id_is_br_1 = is_pl_1[ISP_BR_IS_H:ISP_BR_IS_L];
+assign id_br_cond_1 = is_pl_1[ISP_BR_COND_H:ISP_BR_COND_L];
+assign id_br_call_1 = is_pl_1[ISP_BR_CALL_H:ISP_BR_CALL_L];
+assign id_br_ret_1  = is_pl_1[ISP_BR_RET_H:ISP_BR_RET_L];
+assign id_br_op_1   = is_pl_1[ISP_BR_OP_H:ISP_BR_OP_L];
+assign id_br_offs_1 = is_pl_1[ISP_BR_OFFS_H:ISP_BR_OFFS_L];
+assign id_br_type_1 = id_br_call_1 ? BP_CALL :
+                      id_br_ret_1  ? BP_RET  :
+                      id_br_cond_1 ? BP_COND : BP_UNC;
+assign id_legal_1 = is_pl_1[ISP_LEGAL1_H:ISP_LEGAL1_L]
+                  & ~ (is_pl_1[ISP_ALU_MUL_H:ISP_ALU_MUL_L] & pred_id_1);
+
+// slot-1 co-issue qualification
 assign slot1_br_ok = ~ (id_br_is_0 | pred_id_0);
-
 assign id_issue_1_ok = DUAL_EN
                      & id_legal_1
                      & ~ (id_is_br_1 & ~ slot1_br_ok)
-                     & ~ id_fw_pending_1        // its own operands are not ready
-                     & ~ (| excp_id_1)          // carries an exception: handle it in slot 0
-                     & ~ premem_excp_0          // slot 0 raises an exception / takes the interrupt
-                     & ~ id_csr_block_0;        // CSR class never pairs
+                     & ~ id_fw_pending_1
+                     & ~ premem_excp_0
+                     & ~ id_csr_block_0;
+
 
 // ===========================================================================
 // ID: branch units (slot 0 / slot 1)
@@ -1317,44 +1323,84 @@ assign id_issue_1_ok = DUAL_EN
 // b / bl / jirl are unconditional: they use the br unit's JIRL (taken) bit,
 // so the target is built by the same base+offs adder as the conditional
 // branches.  b/bl use pc + i26<<2; jirl uses rj + i16<<2.
-assign id_br_op_0    = {inst_jirl | inst_b | inst_bl, inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
-assign id_br_base_0  = inst_jirl ? id_fw1_data_0 : pc_0[ID];
-assign id_br_offs_0  = (inst_b | inst_bl) ? br_offs_i26 : br_offs_i16;
-assign id_br_valid_0   = valid_0[ID] & ~ id_br_sent_0 & ~ id_fw_pending_0 & ~ br_pend
-                       & ~ csr_ser_busy;   // raw valid: no flush loop
-
-// "already resolved" flag of the instruction in slot 0.  It follows the
-// instruction through the compacting shift:
-//   slot 0 <- fetch      -> 0                     (id_fill at id_tail 0)
-//   slot 0 <- slot 1     -> inherit slot 1's flag (a branch that resolved early
-//                           in slot 1 and was then pushed down must not resolve
-//                           and redirect a second time)
-//   slot 0 <- slot 2     -> 0                     (slot 2 never resolves)
-//   nothing moved        -> hold, or set on this cycle's resolution
-always @(posedge clk) begin
-    if (reset | flush[ID])                id_br_sent_0 <= 1'b0;
-    else if (id_fill & (id_tail == 2'd0)) id_br_sent_0 <= 1'b0;
-    else if (id_deq == 2'd1)              id_br_sent_0 <= id_br_sent_1 | id_br_valid_1;
-    else if (id_deq == 2'd2)              id_br_sent_0 <= 1'b0;
-    else                                  id_br_sent_0 <= id_br_sent_0 | id_br_valid_0;
-end
+assign id_br_base_0  = is_pl_0[ISP_BR_BASE_RJ_H:ISP_BR_BASE_RJ_L] ? id_fw1_data_0 : is_pc_0;
+// raw valid: using cur_valid here would make br_miss -> flush -> cur_valid a
+// combinational loop.  The only registered redirect that can kill the branch is
+// wb_flush, so gate on that.
+wire id_br_sent_0, id_br_sent_1, id_br_sent_2;
+assign id_br_sent_0 = is_pl_0[ISP_BR_SENT_H:ISP_BR_SENT_L];
+assign id_br_sent_1 = is_pl_1[ISP_BR_SENT_H:ISP_BR_SENT_L];
+assign id_br_sent_2 = is_pl_2[ISP_BR_SENT_H:ISP_BR_SENT_L];
+assign id_br_valid_0   = valid_0[IS] & ~ id_br_sent_0 & ~ id_fw_pending_0
+                       & ~ csr_ser_busy & ~ wb_flush;
 
 // slot 1 branch unit: same resolution as slot 0, one slot over.  Resolve as
 // early as the operands allow (even when the pair cannot issue yet) so the
 // wrong-path fetch is killed as soon as possible; br_pend_took/br_pend_shift
 // keep the redirect from eating a branch that is still sitting in ID.
-assign id_br_base_1  = id_br_base_is_rj_1 ? id_fw1_data_1 : pc_1[ID];
-assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok
-                     & ~ br_pend & ~ csr_ser_busy;
+assign id_br_base_1  = is_pl_1[ISP_BR_BASE_RJ_H:ISP_BR_BASE_RJ_L] ? id_fw1_data_1 : is_pc_1;
+assign id_br_valid_1 = valid_1[IS] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok
+                     & ~ csr_ser_busy & ~ wb_flush & ~ br_miss_id_0;
 
-// "already resolved" flag of the instruction in slot 1: cleared whenever its
-// lane gets new content (slot 1 <- slot 2 / bubble / fetch), otherwise set by a
-// resolution and held while the branch waits to issue.
-always @(posedge clk) begin
-    if (reset | flush[ID])             id_br_sent_1 <= 1'b0;
-    else if (id_deq != 2'd0 | id_fill) id_br_sent_1 <= 1'b0;
-    else                               id_br_sent_1 <= id_br_sent_1 | id_br_valid_1;
-end
+// slot 2 branch unit: the storage slot may hold a branch/jump too.  It only
+// runs when neither older IS slot carries a branch/jump marker (and no older
+// redirect is being produced this cycle), so there is only ever one redirect.
+wire [31:0] is_pc_2;
+wire        pred_id_2;
+wire [ 1:0] bht_id_2;
+wire [11:0] bht_idx_id_2;
+wire [31:0] pred_tgt_id_2;
+wire        id_br_is_2, id_br_cond_2, id_br_call_2, id_br_ret_2;
+wire        id_br_base_is_rj_2;
+wire [ 6:0] id_br_op_2;
+wire [31:0] id_br_offs_2, id_br_base_2;
+wire [ 1:0] id_br_type_2;
+wire        id_br_valid_2, id_br_resolve_2;
+wire [ 1:0] id_bht_new_2;
+wire        br_taken_id_2, br_miss_id_2;
+wire [31:0] br_target_id_2, br_redir_pc_id_2;
+
+assign is_pc_2    = is_pl_2[ISP_PC_H:ISP_PC_L];
+assign pred_id_2  = is_pl_2[ISP_PRED_H:ISP_PRED_L];
+assign bht_id_2   = is_pl_2[ISP_BHT_H:ISP_BHT_L];
+assign bht_idx_id_2 = is_pl_2[ISP_BHTIDX_H:ISP_BHTIDX_L];
+assign pred_tgt_id_2 = is_pl_2[ISP_PTGT_H:ISP_PTGT_L];
+assign id_br_is_2   = is_pl_2[ISP_BR_IS_H:ISP_BR_IS_L];
+assign id_br_cond_2 = is_pl_2[ISP_BR_COND_H:ISP_BR_COND_L];
+assign id_br_call_2 = is_pl_2[ISP_BR_CALL_H:ISP_BR_CALL_L];
+assign id_br_ret_2  = is_pl_2[ISP_BR_RET_H:ISP_BR_RET_L];
+assign id_br_op_2   = is_pl_2[ISP_BR_OP_H:ISP_BR_OP_L];
+assign id_br_offs_2 = is_pl_2[ISP_BR_OFFS_H:ISP_BR_OFFS_L];
+assign id_br_base_2 = is_pl_2[ISP_BR_BASE_RJ_H:ISP_BR_BASE_RJ_L]
+                    ? is2_data1 : is_pc_2;
+assign id_br_type_2 = id_br_call_2 ? BP_CALL :
+                      id_br_ret_2  ? BP_RET  :
+                      id_br_cond_2 ? BP_COND : BP_UNC;
+
+wire slot2_br_ok;
+assign slot2_br_ok = ~ (id_br_is_0 | id_is_br_1 | br_miss_id_0 | br_miss_id_1
+                      | csr_ser_busy | wb_flush);
+assign id_br_valid_2 = valid_2[IS] & ~ id_br_sent_2 & ~ is2_pend1 & ~ is2_pend2
+                     & slot2_br_ok;
+assign id_br_resolve_2 = id_br_valid_2 & id_br_is_2;
+assign id_bht_new_2 = br_taken_id_2
+                    ? ((bht_id_2 == 2'b11) ? 2'b11 : bht_id_2 + 2'b01)
+                    : ((bht_id_2 == 2'b00) ? 2'b00 : bht_id_2 - 2'b01);
+
+br u_br_2(
+    .src1       (is2_data1      ),
+    .src2       (is2_data2      ),
+    .base       (id_br_base_2   ),
+    .offs       (id_br_offs_2   ),
+    .br_op      (id_br_op_2     ),
+    .valid      (id_br_valid_2  ),
+    .pred       (pred_id_2      ),
+    .pred_tgt   (pred_tgt_id_2  ),
+    .taken      (br_taken_id_2  ),
+    .target     (br_target_id_2 ),
+    .miss       (br_miss_id_2   ),
+    .redir_pc   (br_redir_pc_id_2)
+);
 
 br u_br_0(
     .src1       (id_fw1_data_0  ),
@@ -1397,29 +1443,15 @@ br u_br_1(
 //   the ID slot; a disagreement kills the wrong-path fetch and redirects
 //   (taken -> target, not taken -> pc + 4).
 // ===========================================================================
-assign id_br_is_0      = inst_b | inst_bl | inst_jirl
-                       | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
-assign id_br_cond_0    = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
 assign id_br_resolve_0 = id_br_valid_0 & id_br_is_0;
 assign id_bht_new_0    = br_taken_id_0
                        ? ((bht_id_0 == 2'b11) ? 2'b11 : bht_id_0 + 2'b01)
                        : ((bht_id_0 == 2'b00) ? 2'b00 : bht_id_0 - 2'b01);
 
-assign id_br_cond_1    = | id_br_op_1[5:0];
 assign id_br_resolve_1 = id_br_valid_1 & id_is_br_1;
 assign id_bht_new_1    = br_taken_id_1
                        ? ((bht_id_1 == 2'b11) ? 2'b11 : bht_id_1 + 2'b01)
                        : ((bht_id_1 == 2'b00) ? 2'b00 : bht_id_1 - 2'b01);
-
-// function call / return classification for the BTB type field
-assign id_br_call_0 = inst_bl | (inst_jirl & (rd != 5'd0));
-assign id_br_ret_0  = inst_jirl & (rd == 5'd0) & (rj == 5'd1) & (i16 == 16'd0);
-assign id_br_type_0 = id_br_call_0 ? BP_CALL :
-                      id_br_ret_0  ? BP_RET  :
-                      id_br_cond_0 ? BP_COND : BP_UNC;
-assign id_br_type_1 = id_br_call_1 ? BP_CALL :
-                      id_br_ret_1  ? BP_RET  :
-                      id_br_cond_1 ? BP_COND : BP_UNC;
 
 // one writer per cycle: slot 0 wins.  A resolved branch writes its entry
 // (valid=1, target/type, and for a conditional branch BHT+GHR).  A prediction
@@ -1429,39 +1461,28 @@ assign id_br_type_1 = id_br_call_1 ? BP_CALL :
 // prediction turns out to be wrong, regardless of page-table changes.
 assign bp_wr_s0    = id_br_resolve_0 | (br_miss_id_0 & ~ id_br_is_0);
 assign bp_wr_s1    = id_br_resolve_1 | (br_miss_id_1 & ~ id_is_br_1);
-assign bp_wr_en_id    = bp_wr_s0 | bp_wr_s1;
-assign bp_wr_is_br_id = bp_wr_s0 ? id_br_resolve_0 : id_br_resolve_1;
-assign bp_wr_pc_id    = bp_wr_s0 ? pc_0[ID]       : pc_1[ID];
+assign bp_wr_s2    = id_br_resolve_2 | (br_miss_id_2 & ~ id_br_is_2);
+assign bp_wr_en_id    = bp_wr_s0 | bp_wr_s1 | bp_wr_s2;
+assign bp_wr_is_br_id = bp_wr_s0 ? id_br_resolve_0 :
+                        bp_wr_s1 ? id_br_resolve_1 : id_br_resolve_2;
+assign bp_wr_pc_id    = bp_wr_s0 ? is_pc_0 :
+                        bp_wr_s1 ? is_pc_1 : is_pc_2;
 assign bp_wr_type_id  = bp_wr_s0 ? (id_br_resolve_0 ? id_br_type_0 : BP_UNC)
-                                 : (id_br_resolve_1 ? id_br_type_1 : BP_UNC);
-assign bp_wr_tgt_id   = bp_wr_s0 ? br_target_id_0 : br_target_id_1;
-assign bp_wr_bht_id   = bp_wr_s0 ? id_bht_new_0   : id_bht_new_1;
+                      : bp_wr_s1 ? (id_br_resolve_1 ? id_br_type_1 : BP_UNC)
+                      :             (id_br_resolve_2 ? id_br_type_2 : BP_UNC);
+assign bp_wr_tgt_id   = bp_wr_s0 ? br_target_id_0 :
+                        bp_wr_s1 ? br_target_id_1 : br_target_id_2;
+assign bp_wr_bht_id   = bp_wr_s0 ? id_bht_new_0 :
+                        bp_wr_s1 ? id_bht_new_1 : id_bht_new_2;
 // gshare: write the counter at the index saved when this branch was fetched.
 // BHT and GHR only update for wr_is_br=1 (real conditional branch); a
 // non-branch clear has wr_type=0, so it never touches them.  The update enable
 // is computed inside bp from wr_en & wr_type & wr_is_br.
-assign bp_wr_bht_idx_id = bp_wr_s0 ? bht_idx_id_0 : bht_idx_id_1;
-assign bp_wr_taken_id   = bp_wr_s0 ? br_taken_id_0 : br_taken_id_1;
+assign bp_wr_bht_idx_id = bp_wr_s0 ? bht_idx_id_0 :
+                          bp_wr_s1 ? bht_idx_id_1 : bht_idx_id_2;
+assign bp_wr_taken_id   = bp_wr_s0 ? br_taken_id_0 :
+                          bp_wr_s1 ? br_taken_id_1 : br_taken_id_2;
 
-// Delay the predictor write by one cycle.  The fields are captured here in
-// the resolution cycle; the next cycle they drive bp's write port.  A new
-// branch can resolve in that next cycle, but it is only captured at the same
-// edge, so the single write port never sees two updates at once.
-always @(posedge clk) begin
-    if (reset) begin
-        bp_wr_en_reg <= 1'b0;
-    end
-    else begin
-        bp_wr_en_reg      <= bp_wr_en_id;
-        bp_wr_is_br_reg   <= bp_wr_is_br_id;
-        bp_wr_type_reg    <= bp_wr_type_id;
-        bp_wr_pc_reg      <= bp_wr_pc_id;
-        bp_wr_tgt_reg     <= bp_wr_tgt_id;
-        bp_wr_bht_reg     <= bp_wr_bht_id;
-        bp_wr_bht_idx_reg <= bp_wr_bht_idx_id;
-        bp_wr_taken_reg   <= bp_wr_taken_id;
-    end
-end
 
 bp u_bp(
     .clk       (clk                     ),
@@ -1475,56 +1496,105 @@ bp u_bp(
     .bht_idx_1 (if_bht_idx_1            ),
     .tgt_0     (if_tgt_0                ),
     .tgt_1     (if_tgt_1                ),
-    .wr_en     (bp_wr_en_reg            ),
-    .wr_pc     (bp_wr_pc_reg            ),
-    .wr_is_br  (bp_wr_is_br_reg         ),
-    .wr_type   (bp_wr_type_reg          ),
-    .wr_target (bp_wr_tgt_reg           ),
-    .wr_bht    (bp_wr_bht_reg           ),
-    .wr_bht_idx(bp_wr_bht_idx_reg       ),
-    .wr_taken  (bp_wr_taken_reg         )
+    .wr_en     (bp_wr_en_id             ),
+    .wr_pc     (bp_wr_pc_id             ),
+    .wr_is_br  (bp_wr_is_br_id          ),
+    .wr_type   (bp_wr_type_id           ),
+    .wr_target (bp_wr_tgt_id            ),
+    .wr_bht    (bp_wr_bht_id            ),
+    .wr_bht_idx(bp_wr_bht_idx_id        ),
+    .wr_taken  (bp_wr_taken_id          )
 );
 
 
 // ===========================================================================
-// ID: forwarding (MEM slot 0 / slot 1 -> ID)
+// IS: forwarding (MEM / WB -> IS) + sticky operands
+// ---------------------------------------------------------------------------
+// The ID stage sampled the RF.  By the time the instruction is in IS its
+// producer may be in MEM, in WB, or already gone.  IS therefore has two
+// forwarding sources, MEM and WB (the WB source also carries the CSR write).
+// If IS is held (MEM stall, CSR serialization, waiting for a load), the value
+// would disappear when the producer leaves WB, so every IS slot freezes a
+// resolved operand in a sticky register the first cycle it is available.
 // ===========================================================================
-// fw_valid_mem_*: this MEM slot holds a result that is ready to be handed to
-// ID.  Only a plain ALU result qualifies: a load needs its data, mul/div
-// results are only selected at the MEM/WB edge, and a CSR write goes through
-// the dedicated RF port (the CSR instruction serializes issue).
+// fw_valid_mem_*: this MEM slot holds a result ready to hand to IS.  Only a
+// plain ALU result qualifies; load / mul / div / CSR wait for WB.
 assign fw_valid_mem_0 = ~ mem_en_0 & ~ csr_ctl_0[MEM][CSR_WB] & ~ mul_pos_0 & ~ div_pos_0;
 assign fw_data_mem_0  = alu_result_mem_0;
 assign fw_valid_mem_1 = ~ mul_pos_1;            // slot 1 is ALU/branch or mul
 assign fw_data_mem_1  = alu_result_mem_1;
 
 // CSR serialization state: set when the CSR instruction enters MEM, cleared
-// when it leaves WB (or is flushed out of MEM).  Issue looks at this register
-// directly, so the next instruction -- CSR or not -- only issues after the
-// CSR instruction has drained WB.  This is needed because the CSR read is in
-// MEM now: two CSR instructions must not overlap in MEM and WB.
+// when it leaves WB (or is flushed out of MEM).  Issue is blocked while it is
+// set; the WB forwarding source captures the CSR value into the consumer's
+// sticky operand before the CSR instruction has left WB.
 always @(posedge clk) begin
     if (reset | flush[MEM])                             csr_ser_busy <= 1'b0;
     else if (id_issue_0 & id_csr_ctl_0[CSR_SER])        csr_ser_busy <= 1'b1;
     else if (valid_0[WB] & csr_ctl_0[WB][CSR_SER])      csr_ser_busy <= 1'b0;
 end
 
-// slot 0, source 1
+// sticky operand fields currently held by the two executing slots
+wire        id_st1_v_0 = is_pl_0[ISP_ST1_V_H:ISP_ST1_V_L];
+wire [31:0] id_st1_d_0 = is_pl_0[ISP_ST1_D_H:ISP_ST1_D_L];
+wire        id_st2_v_0 = is_pl_0[ISP_ST2_V_H:ISP_ST2_V_L];
+wire [31:0] id_st2_d_0 = is_pl_0[ISP_ST2_D_H:ISP_ST2_D_L];
+wire        id_st1_v_1 = is_pl_1[ISP_ST1_V_H:ISP_ST1_V_L];
+wire [31:0] id_st1_d_1 = is_pl_1[ISP_ST1_D_H:ISP_ST1_D_L];
+wire        id_st2_v_1 = is_pl_1[ISP_ST2_V_H:ISP_ST2_V_L];
+wire [31:0] id_st2_d_1 = is_pl_1[ISP_ST2_D_H:ISP_ST2_D_L];
+
+// WB forwarding hits (slot1 is the younger write of a pair; CSR is slot 0)
+wire id_fw1_hit_wb_slot1_0, id_fw1_hit_wb_slot0_0, id_fw1_hit_wb_csr_0;
+wire id_fw2_hit_wb_slot1_0, id_fw2_hit_wb_slot0_0, id_fw2_hit_wb_csr_0;
+wire id_fw1_hit_wb_slot1_1, id_fw1_hit_wb_slot0_1, id_fw1_hit_wb_csr_1;
+wire id_fw2_hit_wb_slot1_1, id_fw2_hit_wb_slot0_1, id_fw2_hit_wb_csr_1;
+wire id_fw1_sel_wb_slot1_0, id_fw1_sel_wb_slot0_0, id_fw1_sel_wb_csr_0;
+wire id_fw2_sel_wb_slot1_0, id_fw2_sel_wb_slot0_0, id_fw2_sel_wb_csr_0;
+wire id_fw1_sel_wb_slot1_1, id_fw1_sel_wb_slot0_1, id_fw1_sel_wb_csr_1;
+wire id_fw2_sel_wb_slot1_1, id_fw2_sel_wb_slot0_1, id_fw2_sel_wb_csr_1;
+wire [31:0] fw_data_wb_s1, fw_data_wb_s0, fw_data_wb_csr;
+assign fw_data_wb_s1  = rf_wdata_1;
+assign fw_data_wb_s0  = rf_wdata_0;
+assign fw_data_wb_csr = rf_wdata_csr;
+
+// ------------------------------------------------------------------ slot 0
+// source 1
 assign id_fw1_hit_mem_slot1_0 = valid_1[MEM] & gr_we_1[MEM] & id_src1_used_0
                        & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_1[MEM]);
 assign id_fw1_hit_mem_slot0_0 = valid_0[MEM] & gr_we_0[MEM] & id_src1_used_0
                        & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_0[MEM])
                        & ~ waw_kill_0_mem;
+assign id_fw1_hit_wb_slot1_0  = rf_we_1 & id_src1_used_0
+                       & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == rf_waddr_1);
+assign id_fw1_hit_wb_slot0_0  = rf_we_0 & id_src1_used_0
+                       & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == rf_waddr_0);
+assign id_fw1_hit_wb_csr_0    = rf_we_csr & id_src1_used_0
+                       & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == rf_waddr_0);
 
 assign id_fw1_sel_mem_slot1_0 = id_fw1_hit_mem_slot1_0;
-assign id_fw1_sel_mem_slot0_0 = ~ id_fw1_hit_mem_slot1_0 &   id_fw1_hit_mem_slot0_0;
-assign id_fw1_sel_rf_0        = ~ id_fw1_hit_mem_slot1_0 & ~ id_fw1_hit_mem_slot0_0;
+assign id_fw1_sel_mem_slot0_0 = ~ id_fw1_hit_mem_slot1_0 & id_fw1_hit_mem_slot0_0;
+assign id_fw1_sel_wb_slot1_0  = ~ id_fw1_hit_mem_slot1_0 & ~ id_fw1_hit_mem_slot0_0
+                              & id_fw1_hit_wb_slot1_0;
+assign id_fw1_sel_wb_slot0_0  = ~ id_fw1_hit_mem_slot1_0 & ~ id_fw1_hit_mem_slot0_0
+                              & ~ id_fw1_hit_wb_slot1_0 & id_fw1_hit_wb_slot0_0;
+assign id_fw1_sel_wb_csr_0    = ~ id_fw1_hit_mem_slot1_0 & ~ id_fw1_hit_mem_slot0_0
+                              & ~ id_fw1_hit_wb_slot1_0 & ~ id_fw1_hit_wb_slot0_0
+                              & id_fw1_hit_wb_csr_0;
+assign id_fw1_sel_rf_0        = ~ id_fw1_hit_mem_slot1_0 & ~ id_fw1_hit_mem_slot0_0
+                              & ~ id_fw1_hit_wb_slot1_0 & ~ id_fw1_hit_wb_slot0_0
+                              & ~ id_fw1_hit_wb_csr_0;
 
-assign id_fw1_pend_0   = (id_fw1_sel_mem_slot1_0 & ~ fw_valid_mem_1)
-                       | (id_fw1_sel_mem_slot0_0 & ~ fw_valid_mem_0);
-assign id_fw1_data_0   = ({32{id_fw1_sel_mem_slot1_0}} & fw_data_mem_1) |
+assign id_fw1_pend_0   = ~ id_st1_v_0 &
+                       ( (id_fw1_sel_mem_slot1_0 & ~ fw_valid_mem_1)
+                       | (id_fw1_sel_mem_slot0_0 & ~ fw_valid_mem_0) );
+assign id_fw1_data_0   = id_st1_v_0 ? id_st1_d_0 :
+                         ({32{id_fw1_sel_mem_slot1_0}} & fw_data_mem_1) |
                          ({32{id_fw1_sel_mem_slot0_0}} & fw_data_mem_0) |
-                         ({32{id_fw1_sel_rf_0       }} & id_rf_rdata1_0);
+                         ({32{id_fw1_sel_wb_slot1_0}}  & fw_data_wb_s1) |
+                         ({32{id_fw1_sel_wb_slot0_0}}  & fw_data_wb_s0) |
+                         ({32{id_fw1_sel_wb_csr_0}}    & fw_data_wb_csr) |
+                         ({32{id_fw1_sel_rf_0}}        & id_rf_rdata1_0);
 
 // slot 0, source 2
 assign id_fw2_hit_mem_slot1_0 = valid_1[MEM] & gr_we_1[MEM] & id_src2_used_0
@@ -1532,79 +1602,273 @@ assign id_fw2_hit_mem_slot1_0 = valid_1[MEM] & gr_we_1[MEM] & id_src2_used_0
 assign id_fw2_hit_mem_slot0_0 = valid_0[MEM] & gr_we_0[MEM] & id_src2_used_0
                        & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == dest_0[MEM])
                        & ~ waw_kill_0_mem;
+assign id_fw2_hit_wb_slot1_0  = rf_we_1 & id_src2_used_0
+                       & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == rf_waddr_1);
+assign id_fw2_hit_wb_slot0_0  = rf_we_0 & id_src2_used_0
+                       & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == rf_waddr_0);
+assign id_fw2_hit_wb_csr_0    = rf_we_csr & id_src2_used_0
+                       & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == rf_waddr_0);
 
 assign id_fw2_sel_mem_slot1_0 = id_fw2_hit_mem_slot1_0;
-assign id_fw2_sel_mem_slot0_0 = ~ id_fw2_hit_mem_slot1_0 &   id_fw2_hit_mem_slot0_0;
-assign id_fw2_sel_rf_0        = ~ id_fw2_hit_mem_slot1_0 & ~ id_fw2_hit_mem_slot0_0;
+assign id_fw2_sel_mem_slot0_0 = ~ id_fw2_hit_mem_slot1_0 & id_fw2_hit_mem_slot0_0;
+assign id_fw2_sel_wb_slot1_0  = ~ id_fw2_hit_mem_slot1_0 & ~ id_fw2_hit_mem_slot0_0
+                              & id_fw2_hit_wb_slot1_0;
+assign id_fw2_sel_wb_slot0_0  = ~ id_fw2_hit_mem_slot1_0 & ~ id_fw2_hit_mem_slot0_0
+                              & ~ id_fw2_hit_wb_slot1_0 & id_fw2_hit_wb_slot0_0;
+assign id_fw2_sel_wb_csr_0    = ~ id_fw2_hit_mem_slot1_0 & ~ id_fw2_hit_mem_slot0_0
+                              & ~ id_fw2_hit_wb_slot1_0 & ~ id_fw2_hit_wb_slot0_0
+                              & id_fw2_hit_wb_csr_0;
+assign id_fw2_sel_rf_0        = ~ id_fw2_hit_mem_slot1_0 & ~ id_fw2_hit_mem_slot0_0
+                              & ~ id_fw2_hit_wb_slot1_0 & ~ id_fw2_hit_wb_slot0_0
+                              & ~ id_fw2_hit_wb_csr_0;
 
-assign id_fw2_pend_0   = (id_fw2_sel_mem_slot1_0 & ~ fw_valid_mem_1)
-                       | (id_fw2_sel_mem_slot0_0 & ~ fw_valid_mem_0);
-assign id_fw2_data_0   = ({32{id_fw2_sel_mem_slot1_0}} & fw_data_mem_1) |
+assign id_fw2_pend_0   = ~ id_st2_v_0 &
+                       ( (id_fw2_sel_mem_slot1_0 & ~ fw_valid_mem_1)
+                       | (id_fw2_sel_mem_slot0_0 & ~ fw_valid_mem_0) );
+assign id_fw2_data_0   = id_st2_v_0 ? id_st2_d_0 :
+                         ({32{id_fw2_sel_mem_slot1_0}} & fw_data_mem_1) |
                          ({32{id_fw2_sel_mem_slot0_0}} & fw_data_mem_0) |
-                         ({32{id_fw2_sel_rf_0       }} & id_rf_rdata2_0);
+                         ({32{id_fw2_sel_wb_slot1_0}}  & fw_data_wb_s1) |
+                         ({32{id_fw2_sel_wb_slot0_0}}  & fw_data_wb_s0) |
+                         ({32{id_fw2_sel_wb_csr_0}}    & fw_data_wb_csr) |
+                         ({32{id_fw2_sel_rf_0}}        & id_rf_rdata2_0);
 
 assign id_fw_pending_0 = id_fw1_pend_0 | id_fw2_pend_0;
 
-// slot 1, source 1
-assign id_fw1_hit_id_slot0_1 = valid_0[ID] & id_gr_we_0 & id_src1_used_1 
-                            & (id_dest_0 != 5'd0) & (id_rf_raddr1_1 == id_dest_0);  // RAW
+// ------------------------------------------------------------------ slot 1
+// slot 1 additionally sees the older slot 0 of the same IS queue (registered
+// ALU result: fw_valid_id_0/fw_data_id_0).
+assign id_fw1_hit_id_slot0_1 = valid_0[IS] & id_gr_we_0 & id_src1_used_1
+                            & (id_dest_0 != 5'd0) & (id_rf_raddr1_1 == id_dest_0);
 assign id_fw1_hit_mem_slot1_1 = valid_1[MEM] & gr_we_1[MEM] & id_src1_used_1
                        & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_1[MEM]);
 assign id_fw1_hit_mem_slot0_1 = valid_0[MEM] & gr_we_0[MEM] & id_src1_used_1
                        & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_0[MEM])
                        & ~ waw_kill_0_mem;
+assign id_fw1_hit_wb_slot1_1  = rf_we_1 & id_src1_used_1
+                       & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == rf_waddr_1);
+assign id_fw1_hit_wb_slot0_1  = rf_we_0 & id_src1_used_1
+                       & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == rf_waddr_0);
+assign id_fw1_hit_wb_csr_1    = rf_we_csr & id_src1_used_1
+                       & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == rf_waddr_0);
 
 assign id_fw1_sel_id_slot0_1  = id_fw1_hit_id_slot0_1;
-assign id_fw1_sel_mem_slot1_1 = ~ id_fw1_hit_id_slot0_1  &   id_fw1_hit_mem_slot1_1;
-assign id_fw1_sel_mem_slot0_1 = ~ id_fw1_hit_id_slot0_1  & ~ id_fw1_hit_mem_slot1_1 &   id_fw1_hit_mem_slot0_1;
-assign id_fw1_sel_rf_1        = ~ id_fw1_hit_id_slot0_1  & ~ id_fw1_hit_mem_slot1_1 & ~ id_fw1_hit_mem_slot0_1;
+assign id_fw1_sel_mem_slot1_1 = ~ id_fw1_hit_id_slot0_1 & id_fw1_hit_mem_slot1_1;
+assign id_fw1_sel_mem_slot0_1 = ~ id_fw1_hit_id_slot0_1 & ~ id_fw1_hit_mem_slot1_1
+                              & id_fw1_hit_mem_slot0_1;
+assign id_fw1_sel_wb_slot1_1  = ~ id_fw1_hit_id_slot0_1 & ~ id_fw1_hit_mem_slot1_1
+                              & ~ id_fw1_hit_mem_slot0_1 & id_fw1_hit_wb_slot1_1;
+assign id_fw1_sel_wb_slot0_1  = ~ id_fw1_hit_id_slot0_1 & ~ id_fw1_hit_mem_slot1_1
+                              & ~ id_fw1_hit_mem_slot0_1 & ~ id_fw1_hit_wb_slot1_1
+                              & id_fw1_hit_wb_slot0_1;
+assign id_fw1_sel_wb_csr_1    = ~ id_fw1_hit_id_slot0_1 & ~ id_fw1_hit_mem_slot1_1
+                              & ~ id_fw1_hit_mem_slot0_1 & ~ id_fw1_hit_wb_slot1_1
+                              & ~ id_fw1_hit_wb_slot0_1 & id_fw1_hit_wb_csr_1;
+assign id_fw1_sel_rf_1        = ~ id_fw1_hit_id_slot0_1 & ~ id_fw1_hit_mem_slot1_1
+                              & ~ id_fw1_hit_mem_slot0_1 & ~ id_fw1_hit_wb_slot1_1
+                              & ~ id_fw1_hit_wb_slot0_1 & ~ id_fw1_hit_wb_csr_1;
 
-assign id_fw1_pend_1   = (id_fw1_sel_id_slot0_1  & ~ fw_valid_id_0)
+assign id_fw1_pend_1   = ~ id_st1_v_1 &
+                       ( (id_fw1_sel_id_slot0_1  & ~ fw_valid_id_0)
                        | (id_fw1_sel_mem_slot1_1 & ~ fw_valid_mem_1)
-                       | (id_fw1_sel_mem_slot0_1 & ~ fw_valid_mem_0);
-assign id_fw1_data_1   = ({32{id_fw1_sel_id_slot0_1 }} & fw_data_id_0 ) |
+                       | (id_fw1_sel_mem_slot0_1 & ~ fw_valid_mem_0) );
+assign id_fw1_data_1   = id_st1_v_1 ? id_st1_d_1 :
+                         ({32{id_fw1_sel_id_slot0_1 }} & fw_data_id_0 ) |
                          ({32{id_fw1_sel_mem_slot1_1}} & fw_data_mem_1) |
                          ({32{id_fw1_sel_mem_slot0_1}} & fw_data_mem_0) |
-                         ({32{id_fw1_sel_rf_1       }} & id_rf_rdata1_1);
+                         ({32{id_fw1_sel_wb_slot1_1}}  & fw_data_wb_s1) |
+                         ({32{id_fw1_sel_wb_slot0_1}}  & fw_data_wb_s0) |
+                         ({32{id_fw1_sel_wb_csr_1}}    & fw_data_wb_csr) |
+                         ({32{id_fw1_sel_rf_1}}        & id_rf_rdata1_1);
 
 // slot 1, source 2
-assign id_fw2_hit_id_slot0_1 = valid_0[ID] & id_gr_we_0 & id_src2_used_1 
-                            & (id_dest_0 != 5'd0) & (id_rf_raddr2_1 == id_dest_0);  // RAW
+assign id_fw2_hit_id_slot0_1 = valid_0[IS] & id_gr_we_0 & id_src2_used_1
+                            & (id_dest_0 != 5'd0) & (id_rf_raddr2_1 == id_dest_0);
 assign id_fw2_hit_mem_slot1_1 = valid_1[MEM] & gr_we_1[MEM] & id_src2_used_1
                        & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_1[MEM]);
 assign id_fw2_hit_mem_slot0_1 = valid_0[MEM] & gr_we_0[MEM] & id_src2_used_1
                        & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_0[MEM])
                        & ~ waw_kill_0_mem;
+assign id_fw2_hit_wb_slot1_1  = rf_we_1 & id_src2_used_1
+                       & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == rf_waddr_1);
+assign id_fw2_hit_wb_slot0_1  = rf_we_0 & id_src2_used_1
+                       & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == rf_waddr_0);
+assign id_fw2_hit_wb_csr_1    = rf_we_csr & id_src2_used_1
+                       & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == rf_waddr_0);
 
 assign id_fw2_sel_id_slot0_1  = id_fw2_hit_id_slot0_1;
-assign id_fw2_sel_mem_slot1_1 = ~ id_fw2_hit_id_slot0_1  &   id_fw2_hit_mem_slot1_1;
-assign id_fw2_sel_mem_slot0_1 = ~ id_fw2_hit_id_slot0_1  & ~ id_fw2_hit_mem_slot1_1 &   id_fw2_hit_mem_slot0_1;
-assign id_fw2_sel_rf_1        = ~ id_fw2_hit_id_slot0_1  & ~ id_fw2_hit_mem_slot1_1 & ~ id_fw2_hit_mem_slot0_1;
+assign id_fw2_sel_mem_slot1_1 = ~ id_fw2_hit_id_slot0_1 & id_fw2_hit_mem_slot1_1;
+assign id_fw2_sel_mem_slot0_1 = ~ id_fw2_hit_id_slot0_1 & ~ id_fw2_hit_mem_slot1_1
+                              & id_fw2_hit_mem_slot0_1;
+assign id_fw2_sel_wb_slot1_1  = ~ id_fw2_hit_id_slot0_1 & ~ id_fw2_hit_mem_slot1_1
+                              & ~ id_fw2_hit_mem_slot0_1 & id_fw2_hit_wb_slot1_1;
+assign id_fw2_sel_wb_slot0_1  = ~ id_fw2_hit_id_slot0_1 & ~ id_fw2_hit_mem_slot1_1
+                              & ~ id_fw2_hit_mem_slot0_1 & ~ id_fw2_hit_wb_slot1_1
+                              & id_fw2_hit_wb_slot0_1;
+assign id_fw2_sel_wb_csr_1    = ~ id_fw2_hit_id_slot0_1 & ~ id_fw2_hit_mem_slot1_1
+                              & ~ id_fw2_hit_mem_slot0_1 & ~ id_fw2_hit_wb_slot1_1
+                              & ~ id_fw2_hit_wb_slot0_1 & id_fw2_hit_wb_csr_1;
+assign id_fw2_sel_rf_1        = ~ id_fw2_hit_id_slot0_1 & ~ id_fw2_hit_mem_slot1_1
+                              & ~ id_fw2_hit_mem_slot0_1 & ~ id_fw2_hit_wb_slot1_1
+                              & ~ id_fw2_hit_wb_slot0_1 & ~ id_fw2_hit_wb_csr_1;
 
-assign id_fw2_pend_1   = (id_fw2_sel_id_slot0_1  & ~ fw_valid_id_0)
+assign id_fw2_pend_1   = ~ id_st2_v_1 &
+                       ( (id_fw2_sel_id_slot0_1  & ~ fw_valid_id_0)
                        | (id_fw2_sel_mem_slot1_1 & ~ fw_valid_mem_1)
-                       | (id_fw2_sel_mem_slot0_1 & ~ fw_valid_mem_0);
-assign id_fw2_data_1   = ({32{id_fw2_sel_id_slot0_1 }} & fw_data_id_0 ) |
+                       | (id_fw2_sel_mem_slot0_1 & ~ fw_valid_mem_0) );
+assign id_fw2_data_1   = id_st2_v_1 ? id_st2_d_1 :
+                         ({32{id_fw2_sel_id_slot0_1 }} & fw_data_id_0 ) |
                          ({32{id_fw2_sel_mem_slot1_1}} & fw_data_mem_1) |
                          ({32{id_fw2_sel_mem_slot0_1}} & fw_data_mem_0) |
-                         ({32{id_fw2_sel_rf_1       }} & id_rf_rdata2_1);
+                         ({32{id_fw2_sel_wb_slot1_1}}  & fw_data_wb_s1) |
+                         ({32{id_fw2_sel_wb_slot0_1}}  & fw_data_wb_s0) |
+                         ({32{id_fw2_sel_wb_csr_1}}    & fw_data_wb_csr) |
+                         ({32{id_fw2_sel_rf_1}}        & id_rf_rdata2_1);
 
 assign id_fw_pending_1 = id_fw1_pend_1 | id_fw2_pend_1;
 
+// slot 0 -> slot 1 registered ALU short-circuit.  Cleared when slot 0 leaves
+// the IS queue; loaded once slot 0 has completely resolved and is staying.
 always @(posedge clk) begin
     if (reset) fw_valid_id_0 <= 1'b0;
-    else if (allow[MEM] | id_inject) fw_valid_id_0 <= 1'b0;
-    else fw_valid_id_0 <= ~ id_fw_pending_0 & ~ id_mem_en_0 & ~ id_csr_ctl_0[CSR_WB] & ~|id_md_op_0 & valid_0[ID];
+    else if (id_issue_0 | id_inject) fw_valid_id_0 <= 1'b0;
+    else fw_valid_id_0 <= ~ id_fw_pending_0 & ~ id_mem_en_0
+                        & ~ id_csr_ctl_0[CSR_WB] & ~ (| id_md_op_0) & valid_0[IS];
 end
 
 always @(posedge clk) begin
     fw_data_id_0 <= alu_result_id_0;
 end
 
+// New sticky values: freeze an operand once it is resolved and the slot stays.
+wire        id_st1_v_new_0, id_st2_v_new_0, id_st1_v_new_1, id_st2_v_new_1;
+wire [31:0] id_st1_d_new_0, id_st2_d_new_0, id_st1_d_new_1, id_st2_d_new_1;
+assign id_st1_v_new_0 = id_st1_v_0 | (cur_valid_0[IS] & ~ id_fw1_pend_0);
+assign id_st2_v_new_0 = id_st2_v_0 | (cur_valid_0[IS] & ~ id_fw2_pend_0);
+assign id_st1_d_new_0 = id_st1_v_0 ? id_st1_d_0 : id_fw1_data_0;
+assign id_st2_d_new_0 = id_st2_v_0 ? id_st2_d_0 : id_fw2_data_0;
+assign id_st1_v_new_1 = id_st1_v_1 | (cur_valid_1[IS] & ~ id_fw1_pend_1);
+assign id_st2_v_new_1 = id_st2_v_1 | (cur_valid_1[IS] & ~ id_fw2_pend_1);
+assign id_st1_d_new_1 = id_st1_v_1 ? id_st1_d_1 : id_fw1_data_1;
+assign id_st2_d_new_1 = id_st2_v_1 ? id_st2_d_1 : id_fw2_data_1;
+
+
+// ------------------------------------------------------------------ slot 2
+// The storage slot is not executed yet, but its RF sample can go stale while
+// it waits behind slot 0/1.  It therefore resolves/freezes its operands too.
+// While the producer is still in slot 0/1 we simply mark pending (the value
+// will be forwarded from MEM/WB once the producer leaves IS).
+wire        is2_s1_used, is2_s2_used;
+wire [ 4:0] is2_raddr1, is2_raddr2;
+wire        is2_st1_v, is2_st2_v;
+wire [31:0] is2_st1_d, is2_st2_d;
+assign is2_s1_used = is_pl_2[ISP_S1_USED_H:ISP_S1_USED_L];
+assign is2_s2_used = is_pl_2[ISP_S2_USED_H:ISP_S2_USED_L];
+assign is2_raddr1  = is_pl_2[ISP_RADDR1_H:ISP_RADDR1_L];
+assign is2_raddr2  = is_pl_2[ISP_RADDR2_H:ISP_RADDR2_L];
+assign is2_st1_v   = is_pl_2[ISP_ST1_V_H:ISP_ST1_V_L];
+assign is2_st1_d   = is_pl_2[ISP_ST1_D_H:ISP_ST1_D_L];
+assign is2_st2_v   = is_pl_2[ISP_ST2_V_H:ISP_ST2_V_L];
+assign is2_st2_d   = is_pl_2[ISP_ST2_D_H:ISP_ST2_D_L];
+
+// same-stage producers (still in IS): presence alone holds the value
+wire is2_hit_is1_0, is2_hit_is0_0, is2_hit_mem1_0, is2_hit_mem0_0;
+wire is2_hit_wb1_0, is2_hit_wb0_0, is2_hit_csr_0;
+wire is2_hit_is1_1, is2_hit_is0_1, is2_hit_mem1_1, is2_hit_mem0_1;
+wire is2_hit_wb1_1, is2_hit_wb0_1, is2_hit_csr_1;
+assign is2_hit_is1_0 = valid_1[IS] & id_gr_we_1 & is2_s1_used
+                     & (is2_raddr1 != 5'd0) & (is2_raddr1 == id_dest_1);
+assign is2_hit_is0_0 = valid_0[IS] & id_gr_we_0 & is2_s1_used
+                     & (is2_raddr1 != 5'd0) & (is2_raddr1 == id_dest_0);
+assign is2_hit_mem1_0 = valid_1[MEM] & gr_we_1[MEM] & is2_s1_used
+                     & (is2_raddr1 != 5'd0) & (is2_raddr1 == dest_1[MEM]);
+assign is2_hit_mem0_0 = valid_0[MEM] & gr_we_0[MEM] & is2_s1_used
+                     & (is2_raddr1 != 5'd0) & (is2_raddr1 == dest_0[MEM]) & ~ waw_kill_0_mem;
+assign is2_hit_wb1_0 = rf_we_1 & is2_s1_used
+                     & (is2_raddr1 != 5'd0) & (is2_raddr1 == rf_waddr_1);
+assign is2_hit_wb0_0 = rf_we_0 & is2_s1_used
+                     & (is2_raddr1 != 5'd0) & (is2_raddr1 == rf_waddr_0);
+assign is2_hit_csr_0 = rf_we_csr & is2_s1_used
+                     & (is2_raddr1 != 5'd0) & (is2_raddr1 == rf_waddr_0);
+
+assign is2_hit_is1_1 = valid_1[IS] & id_gr_we_1 & is2_s2_used
+                     & (is2_raddr2 != 5'd0) & (is2_raddr2 == id_dest_1);
+assign is2_hit_is0_1 = valid_0[IS] & id_gr_we_0 & is2_s2_used
+                     & (is2_raddr2 != 5'd0) & (is2_raddr2 == id_dest_0);
+assign is2_hit_mem1_1 = valid_1[MEM] & gr_we_1[MEM] & is2_s2_used
+                     & (is2_raddr2 != 5'd0) & (is2_raddr2 == dest_1[MEM]);
+assign is2_hit_mem0_1 = valid_0[MEM] & gr_we_0[MEM] & is2_s2_used
+                     & (is2_raddr2 != 5'd0) & (is2_raddr2 == dest_0[MEM]) & ~ waw_kill_0_mem;
+assign is2_hit_wb1_1 = rf_we_1 & is2_s2_used
+                     & (is2_raddr2 != 5'd0) & (is2_raddr2 == rf_waddr_1);
+assign is2_hit_wb0_1 = rf_we_0 & is2_s2_used
+                     & (is2_raddr2 != 5'd0) & (is2_raddr2 == rf_waddr_0);
+assign is2_hit_csr_1 = rf_we_csr & is2_s2_used
+                     & (is2_raddr2 != 5'd0) & (is2_raddr2 == rf_waddr_0);
+
+wire        is2_pend1, is2_pend2;
+wire [31:0] is2_data1, is2_data2;
+// a MEM/WB hit supplies data; a same-stage hit only holds
+wire is2_sel_mem1_0 = is2_hit_mem1_0;
+wire is2_sel_mem0_0 = ~ is2_hit_mem1_0 & is2_hit_mem0_0;
+wire is2_sel_wb1_0  = ~ is2_hit_mem1_0 & ~ is2_hit_mem0_0 & is2_hit_wb1_0;
+wire is2_sel_wb0_0  = ~ is2_hit_mem1_0 & ~ is2_hit_mem0_0 & ~ is2_hit_wb1_0 & is2_hit_wb0_0;
+wire is2_sel_csr_0  = ~ is2_hit_mem1_0 & ~ is2_hit_mem0_0 & ~ is2_hit_wb1_0 & ~ is2_hit_wb0_0 & is2_hit_csr_0;
+wire is2_sel_rf_0   = ~ (is2_hit_mem1_0 | is2_hit_mem0_0 | is2_hit_wb1_0 | is2_hit_wb0_0 | is2_hit_csr_0);
+wire is2_sel_mem1_1 = is2_hit_mem1_1;
+wire is2_sel_mem0_1 = ~ is2_hit_mem1_1 & is2_hit_mem0_1;
+wire is2_sel_wb1_1  = ~ is2_hit_mem1_1 & ~ is2_hit_mem0_1 & is2_hit_wb1_1;
+wire is2_sel_wb0_1  = ~ is2_hit_mem1_1 & ~ is2_hit_mem0_1 & ~ is2_hit_wb1_1 & is2_hit_wb0_1;
+wire is2_sel_csr_1  = ~ is2_hit_mem1_1 & ~ is2_hit_mem0_1 & ~ is2_hit_wb1_1 & ~ is2_hit_wb0_1 & is2_hit_csr_1;
+wire is2_sel_rf_1   = ~ (is2_hit_mem1_1 | is2_hit_mem0_1 | is2_hit_wb1_1 | is2_hit_wb0_1 | is2_hit_csr_1);
+
+wire is2_hold1 = is2_hit_is0_0 | is2_hit_is1_0;
+wire is2_hold2 = is2_hit_is0_1 | is2_hit_is1_1;
+assign is2_pend1 = ~ is2_st1_v &
+                 ( is2_hold1
+                 | (is2_sel_mem1_0 & ~ fw_valid_mem_1)
+                 | (is2_sel_mem0_0 & ~ fw_valid_mem_0) );
+assign is2_pend2 = ~ is2_st2_v &
+                 ( is2_hold2
+                 | (is2_sel_mem1_1 & ~ fw_valid_mem_1)
+                 | (is2_sel_mem0_1 & ~ fw_valid_mem_0) );
+assign is2_data1 = is2_st1_v ? is2_st1_d :
+                   ({32{is2_sel_mem1_0}} & fw_data_mem_1) |
+                   ({32{is2_sel_mem0_0}} & fw_data_mem_0) |
+                   ({32{is2_sel_wb1_0}}  & fw_data_wb_s1) |
+                   ({32{is2_sel_wb0_0}}  & fw_data_wb_s0) |
+                   ({32{is2_sel_csr_0}}  & fw_data_wb_csr) |
+                   ({32{is2_sel_rf_0}}   & is_pl_2[ISP_RDATA1_H:ISP_RDATA1_L]);
+assign is2_data2 = is2_st2_v ? is2_st2_d :
+                   ({32{is2_sel_mem1_1}} & fw_data_mem_1) |
+                   ({32{is2_sel_mem0_1}} & fw_data_mem_0) |
+                   ({32{is2_sel_wb1_1}}  & fw_data_wb_s1) |
+                   ({32{is2_sel_wb0_1}}  & fw_data_wb_s0) |
+                   ({32{is2_sel_csr_1}}  & fw_data_wb_csr) |
+                   ({32{is2_sel_rf_1}}   & is_pl_2[ISP_RDATA2_H:ISP_RDATA2_L]);
+wire is2_st1_v_new = is2_st1_v | (cur_valid_2[IS] & ~ is2_pend1);
+wire is2_st2_v_new = is2_st2_v | (cur_valid_2[IS] & ~ is2_pend2);
+wire [31:0] is2_st1_d_new = is2_st1_v ? is2_st1_d : is2_data1;
+wire [31:0] is2_st2_d_new = is2_st2_v ? is2_st2_d : is2_data2;
+
+// replace only the four sticky fields; everything else shifts unchanged
+wire id_br_sent_new_0 = id_br_sent_0 | id_br_valid_0;
+wire id_br_sent_new_1 = id_br_sent_1 | id_br_valid_1;
+wire id_br_sent_new_2 = id_br_sent_2 | id_br_valid_2;
+assign is_pl_0_upd = {id_br_sent_new_0, is_pl_0[ISP_W-2:ISP_ST1_V_H+1],
+                      id_st1_v_new_0, id_st1_d_new_0,
+                      id_st2_v_new_0, id_st2_d_new_0};
+assign is_pl_1_upd = {id_br_sent_new_1, is_pl_1[ISP_W-2:ISP_ST1_V_H+1],
+                      id_st1_v_new_1, id_st1_d_new_1,
+                      id_st2_v_new_1, id_st2_d_new_1};
+assign is_pl_2_upd = {id_br_sent_new_2, is_pl_2[ISP_W-2:ISP_ST1_V_H+1],
+                      is2_st1_v_new, is2_st1_d_new,
+                      is2_st2_v_new, is2_st2_d_new};
+
 // ID datapath: the operands are already resolved by the ID forwarding network
-assign id_src1_0 = id_src1_is_pc_0  ? pc_0[ID] : id_fw1_data_0;
+assign id_src1_0 = id_src1_is_pc_0  ? is_pc_0 : id_fw1_data_0;
 assign id_src2_0 = id_src2_is_imm_0 ? id_imm_0 : id_fw2_data_0;
-assign id_src1_1 = id_src1_is_pc_1  ? pc_1[ID] : id_fw1_data_1;
+assign id_src1_1 = id_src1_is_pc_1  ? is_pc_1 : id_fw1_data_1;
 assign id_src2_1 = id_src2_is_imm_1 ? id_imm_1 : id_fw2_data_1;
 
 // ID units: the ALU computes the result / the load-store address here, and the
@@ -1662,13 +1926,13 @@ assign premem_excp_cause_0 = id_excp_cause_0
 // dcache would be looked up / refilled) for an access that is still waiting in
 // ID, using the stale mem_va of the divider (0) -- a bogus cache access that
 // evicts / refills a real line with garbage.
-assign premem_req   = cur_valid_0[ID] & ~ id_fw_pending_0
-                    & (id_mem_en_0 | inst_cacop_0) & ~ premem_excp_0
+assign premem_req   = cur_valid_0[IS] & ~ id_fw_pending_0
+                    & (id_mem_en_0 | id_cacop_0) & ~ premem_excp_0
                     & ~ div_stall & ~ csr_ser_busy;
 
 always @(posedge clk) begin
     if (allow[MEM]) begin
-        pc_0[MEM]          <= pc_0[ID];
+        pc_0[MEM]          <= is_pc_0;
         alu_result_mem_0  <= alu_result_id_0;
         md_op_mem_0       <= id_md_op_0;
         div_src1_mem      <= id_src1_0;
@@ -1685,21 +1949,21 @@ always @(posedge clk) begin
         csr_ctl_0[MEM]    <= premem_csr_ctl_0;
         tlb_op_0[MEM]     <= id_tlb_op_0;
         invtlb_op_0[MEM]  <= id_invtlb_op_0;
-        cacop_0           <= inst_cacop_0;
+        cacop_0           <= id_cacop_0;
         cacop_code_0      <= id_cacop_code_0;
         excp_cause_0[MEM] <= premem_excp_cause_0;
         csr_wdata_0[MEM]  <= id_fw2_data_0;
         csr_mask_0[MEM]   <= id_csr_mask_ones_0 ? 32'hffffffff : id_fw1_data_0;
     end
     if (allow[MEM]) begin
-        pc_1[MEM]         <= pc_1[ID];
+        pc_1[MEM]         <= is_pc_1;
         alu_result_mem_1 <= alu_result_id_1;
         gr_we_1[MEM]     <= id_gr_we_1;        // b / bcc write nothing
         dest_1[MEM]      <= id_dest_1;
         cq_idx_1_mem     <= id_issue_1 ? (cq_tail + 3'd1) : 3'd0;
     end
     else if (id_inject) begin
-        pc_1[MEM]         <= pc_0[ID];
+        pc_1[MEM]         <= is_pc_0;
         alu_result_mem_1 <= alu_result_id_0;
         gr_we_1[MEM]     <= id_gr_we_0;
         dest_1[MEM]      <= id_dest_0;
@@ -2003,15 +2267,15 @@ assign mem_tlb_cause = ({13{mem_tlb_chk}} &
 // instances
 // ===========================================================================
 regfile u_regfile(
-    .clk      (clk           ),
-    .raddr1_0 (id_rf_raddr1_0),
-    .rdata1_0 (id_rf_rdata1_0),
-    .raddr2_0 (id_rf_raddr2_0),
-    .rdata2_0 (id_rf_rdata2_0),
-    .raddr1_1 (id_rf_raddr1_1),
-    .rdata1_1 (id_rf_rdata1_1),
-    .raddr2_1 (id_rf_raddr2_1),
-    .rdata2_1 (id_rf_rdata2_1),
+    .clk      (clk             ),
+    .raddr1_0 (idq_d0_raddr1   ),
+    .rdata1_0 (idq_rdata1_0    ),
+    .raddr2_0 (idq_d0_raddr2   ),
+    .rdata2_0 (idq_rdata2_0    ),
+    .raddr1_1 (idq_d1_raddr1   ),
+    .rdata1_1 (idq_rdata1_1    ),
+    .raddr2_1 (idq_d1_raddr2   ),
+    .rdata2_1 (idq_rdata2_1    ),
     .we_0     (rf_we_0       ),
     .waddr_0  (rf_waddr_0    ),
     .wdata_0  (rf_wdata_0    ),
@@ -2165,7 +2429,6 @@ assign tlb_w_v1    = tlbelo1_o[0];
 
 mmu u_mmu(
     .clk            (clk            ),
-    .mclk           (mclk           ),
     .reset          (reset          ),
 
     .if_pre         (preif_req      ),
@@ -2268,11 +2531,11 @@ assign cq_head_done = (cq_count != 0) & cq_done[cq_head];
 assign cq_head1_done= (cq_count > 1) & cq_done[cq_head1];
 
 // A WB redirect (exception / ertn / TLB / cacop) discards everything younger
-// than the trigger in WB.  A slot-0 branch redirect discards the paired slot 1
-// that was issued in the same cycle; its branch entry stays at the tail.
-assign cq_trunc     = wb_flush
-                    | (br_pend & br_pend_took & ~ br_pend_1);
-assign cq_trunc_idx = wb_flush ? cq_idx_0_wb : cq_idx_0_mem;
+// than the trigger in WB.  Branch redirects now happen in the same cycle and
+// already gate the younger slot-1 issue, so they need no CQ truncation: no
+// younger entry has been allocated yet.
+assign cq_trunc     = wb_flush;
+assign cq_trunc_idx = cq_idx_0_wb;
 assign cq_trunc_tail= cq_trunc_idx + 3'd1;
 assign cq_trunc_diff= cq_trunc_idx - cq_head;
 assign cq_trunc_count = {1'b0, cq_trunc_diff} + 4'd1;
@@ -2312,21 +2575,21 @@ always @(posedge clk) begin
 
         // allocation (program order: slot 0, then slot 1 / injection)
         if (id_issue_0 & ~ cq_trunc) begin
-            cq_pc[cq_tail]    <= pc_0[ID];
+            cq_pc[cq_tail]    <= is_pc_0;
             cq_dest[cq_tail]  <= id_dest_0;
             cq_we[cq_tail]    <= 1'b0;
             cq_wdata[cq_tail] <= 32'b0;
             cq_done[cq_tail]  <= 1'b0;
         end
         if (id_issue_1 & ~ cq_trunc) begin
-            cq_pc[cq_tail + 3'd1]    <= pc_1[ID];
+            cq_pc[cq_tail + 3'd1]    <= is_pc_1;
             cq_dest[cq_tail + 3'd1]  <= id_dest_1;
             cq_we[cq_tail + 3'd1]    <= 1'b0;
             cq_wdata[cq_tail + 3'd1] <= 32'b0;
             cq_done[cq_tail + 3'd1]  <= 1'b0;
         end
         if (id_inject & ~ cq_trunc) begin
-            cq_pc[cq_tail]    <= pc_0[ID];
+            cq_pc[cq_tail]    <= is_pc_0;
             cq_dest[cq_tail]  <= id_dest_0;
             cq_we[cq_tail]    <= 1'b0;
             cq_wdata[cq_tail] <= 32'b0;

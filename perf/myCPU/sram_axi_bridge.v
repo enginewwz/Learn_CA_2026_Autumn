@@ -1,7 +1,6 @@
 module sram_axi_bridge(
-    input  wire        clk,          // 1x: processor clock
-    input  wire        clk2,         // 2x: memory / AXI clock
-    input  wire        reset,        // 1x domain reset
+    input  wire        clk,          // processor / AXI clock (same domain)
+    input  wire        reset,
 
     // fetch side: inst_req is a single-cycle pulse
     input  wire        inst_req,
@@ -141,21 +140,12 @@ wire        mem_read_takes_req;
 wire        mem_read_take;
 wire        mem_write_take;
 
-// use for 2x clock
+// all handshake events are combinational in the single clock domain
 wire        read_req_fire_w;
-wire        inst_read_req_w;       // AR handshake belongs to the fetch channel
-wire        mem_read_req_w;        // ... or to the data channel    
 wire        inst_read_rsp_done_w;
 wire        mem_read_rsp_done_w;
 wire        write_req_fire_w;
 wire        write_rsp_done_w;
-
-reg         inst_read_req_r;       // sticky, per channel: cleared when *its* fsm leaves REQ
-reg         mem_read_req_r;    
-reg         inst_read_rsp_done_r;
-reg         mem_read_rsp_done_r;
-reg         write_req_fire_r;
-reg         write_rsp_done_r;
 
 // AXI constant attributes
 assign arsize  = 3'd2;  // 4 bytes
@@ -228,40 +218,10 @@ always @(posedge clk) begin
     end
 end
 
-always @(posedge clk2) begin
-    if (reset) begin
-        inst_read_req_r      <= 1'b0;
-        mem_read_req_r       <= 1'b0;
-        inst_read_rsp_done_r <= 1'b0;
-        mem_read_rsp_done_r  <= 1'b0;
-        write_req_fire_r     <= 1'b0;
-        write_rsp_done_r     <= 1'b0;
-    end
-    else begin
-        if (inst_read_req_w)                                inst_read_req_r      <= 1'b1;
-        else if (~ inst_state[req])                         inst_read_req_r      <= 1'b0;
-
-        if (mem_read_req_w)                                 mem_read_req_r       <= 1'b1;
-        else if (~ mem_read_state[req])                     mem_read_req_r       <= 1'b0;
-
-        if (inst_read_rsp_done_w)                           inst_read_rsp_done_r <= 1'b1;
-        else if (~ inst_state[rsp])                         inst_read_rsp_done_r <= 1'b0;
-
-        if (mem_read_rsp_done_w)                            mem_read_rsp_done_r  <= 1'b1;
-        else if (~ mem_read_state[rsp])                     mem_read_rsp_done_r  <= 1'b0;
-
-        if (write_req_fire_w)                               write_req_fire_r     <= 1'b1;
-        else if (~ mem_write_state[req])                    write_req_fire_r     <= 1'b0;
-
-        if (write_rsp_done_w)                               write_rsp_done_r     <= 1'b1;
-        else if (~ mem_write_state[rsp])                    write_rsp_done_r     <= 1'b0;
-    end
-end
-
-assign inst_read_rsp_done = inst_read_rsp_done_r | inst_read_rsp_done_w;
-assign mem_read_rsp_done  = mem_read_rsp_done_r  | mem_read_rsp_done_w;
-assign write_req_fire     = write_req_fire_r     | write_req_fire_w;
-assign write_rsp_done     = write_rsp_done_r     | write_rsp_done_w;
+assign inst_read_rsp_done = inst_read_rsp_done_w;
+assign mem_read_rsp_done  = mem_read_rsp_done_w;
+assign write_req_fire     = write_req_fire_w;
+assign write_rsp_done     = write_rsp_done_w;
 
 // read beats: one counter + buffer per channel, gated by the response id.
 // the last beat is merged combinationally so the data is complete on the cycle
@@ -269,27 +229,27 @@ assign write_rsp_done     = write_rsp_done_r     | write_rsp_done_w;
 assign inst_read_rsp_fire   = inst_state[rsp]     & read_rsp_fire & (rid == inst_rid);
 assign mem_read_rsp_fire    = mem_read_state[rsp] & read_rsp_fire & (rid == mem_rid);
 
-always @(posedge clk2) begin
-    if (inst_req)               icnt <= 4'b0;
+always @(posedge clk) begin
+    if (reset | inst_req)       icnt <= 4'b0;
     else if (inst_read_rsp_fire)icnt <= icnt + 4'd1;
 end
 
-always @(posedge clk2) begin
-    if (inst_req)                                   inst_beat_r <= 5'd0;
+always @(posedge clk) begin
+    if (reset | inst_req)                           inst_beat_r <= 5'd0;
     else if (inst_read_rsp_fire & ~&inst_beat_r)    inst_beat_r <= inst_beat_r + 5'd1;
 end
 assign inst_beat = inst_beat_r;
 
-always @(posedge clk2) begin
-    if (mem_read_take)          mcnt <= 2'b0;
+always @(posedge clk) begin
+    if (reset | mem_read_take)  mcnt <= 2'b0;
     else if (mem_read_rsp_fire) mcnt <= mcnt + 2'd1;
 end
 
-always @(posedge clk2) begin
+always @(posedge clk) begin
     if (inst_read_rsp_fire) ibuf[icnt*32 +: 32] <= rdata;
 end
 
-always @(posedge clk2) begin
+always @(posedge clk) begin
     if (mem_read_rsp_fire) mbuf[mcnt*32 +: 32] <= rdata;
 end
 
@@ -298,10 +258,10 @@ end
 // bus; an uncached access is a single beat at position 0.  Building the line
 // this way keeps the 128-bit variable shifter (a 4:1 mux on every bit) out of
 // the AXI rdata -> cache data RAM / load-data path.
-assign inst_rdata = (inst_state[rsp]     & ~ inst_read_rsp_done_r)
+assign inst_rdata = inst_state[rsp]
                   ? (inst_line_r ? {rdata, ibuf[479:0]} : {480'b0, rdata})
                   : ibuf;
-assign data_rdata = (mem_read_state[rsp] & ~ mem_read_rsp_done_r)
+assign data_rdata = mem_read_state[rsp]
                   ? (rd_line_r ? {rdata, mbuf[95:0]} : {96'b0, rdata})
                   : mbuf;
 
@@ -317,7 +277,7 @@ assign aw_fire = awvalid & awready;
 assign w_fire  = wvalid  & wready;
 assign w_last_fire = w_fire & (wr_line_r ? (w_cnt == 2'd3) : 1'b1);
 
-always @(posedge clk2) begin
+always @(posedge clk) begin
     if (reset | mem_write_take) begin
         w_cnt   <= 2'b0;
         aw_done <= 1'b0;
@@ -345,8 +305,6 @@ assign inst_read_rsp_done_w = inst_read_rsp_fire  & rlast;
 assign mem_read_rsp_done_w  = mem_read_rsp_fire   & rlast;
 
 assign read_req_fire_w  = arvalid & arready;
-assign inst_read_req_w  = read_req_fire_w & inst_state[req];
-assign mem_read_req_w   = read_req_fire_w & mem_read_state[req];
 assign read_rsp_fire    = rvalid & rready;
 
 assign write_req_fire_w = (aw_done | aw_fire) & (w_done | w_last_fire);
@@ -357,11 +315,11 @@ assign write_slot_free = mem_write_state[ret];
 
 assign arid    = inst_state[req] ? inst_rid : mem_rid;
 assign araddr  = inst_state[req] ? inst_addr_r : rd_addr_r;
-assign arvalid = (inst_state[req] & ~ inst_read_req_r) | (mem_read_state[req] & ~ mem_read_req_r);
-assign rready  = (inst_state[rsp] & ~ inst_read_rsp_done_r) | (mem_read_state[rsp] & ~ mem_read_rsp_done_r);
+assign arvalid = inst_state[req] | mem_read_state[req];
+assign rready  = inst_state[rsp] | mem_read_state[rsp];
 
 assign awaddr  = awaddr_r;
-assign bready  = mem_write_state[rsp] & ~ write_rsp_done_r;
+assign bready  = mem_write_state[rsp];
 
 assign inst_pending = ~ inst_state[ret] & ~ inst_read_rsp_done;
 assign mem_pending  = (~ mem_read_state[ret] & ~ mem_read_rsp_done)
@@ -394,7 +352,7 @@ always @(*) begin
             else next_inst_state = QUE;
         end
         REQ: begin
-            if (read_req_fire_w | inst_read_req_r) next_inst_state = RSP;
+            if (read_req_fire_w) next_inst_state = RSP;
             else next_inst_state = REQ;
         end
         RSP: begin
@@ -429,7 +387,7 @@ always @(*) begin
             else next_mem_read_state = QUE;
         end
         REQ: begin
-            if (read_req_fire_w | mem_read_req_r) next_mem_read_state = RSP;
+            if (read_req_fire_w) next_mem_read_state = RSP;
             else next_mem_read_state = REQ;
         end
         RSP: begin
