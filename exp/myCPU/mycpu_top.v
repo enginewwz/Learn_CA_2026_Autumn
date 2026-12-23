@@ -79,6 +79,10 @@ localparam ID                = 1;
 localparam MEM               = 2;
 localparam WB                = 3;
 localparam TOTAL_STAGE_WIDTH = 4;
+// Packed width of the post-ID / pre-MEM instruction payload.  The skid buffer
+// and the MEM input registers use the same layout so one concatenation moves
+// the whole pair.
+localparam IDMEM_BUS_W = 370;
 
 // md_op bit positions: one-hot mul/div operation select
 localparam MUL_W             = 0;
@@ -141,6 +145,17 @@ localparam [1:0] BP_RET  = 2'b11;
 
 // declarations
 
+// helper wires (declared before their assign statements)
+wire        br_flush_skid, swap_branch_redirect;
+wire        skid_we_0, skid_we_1;
+wire [31:0] mul_result_mem_1_live, mul_result_mem_1_use;
+wire        rf_we_p0, rf_we_p1;
+wire [ 4:0] rf_waddr_p0, rf_waddr_p1;
+wire [31:0] rf_wdata_p0, rf_wdata_p1;
+wire        dbg0_valid, dbg1_valid, dbg0_we, dbg1_we;
+wire [31:0] dbg0_pc, dbg1_pc, dbg0_wdata, dbg1_wdata;
+wire [ 4:0] dbg0_wnum, dbg1_wnum;
+
 // mmu: the fetch / memory-access stage controller.
 wire        preif_req;         // a fetch enters IF
 wire [31:0] inst_rdata_0;      // first word, returns after an arbitrary latency
@@ -158,8 +173,9 @@ wire        mem_pending;       // from the mmu: this access should wait
 // MEM, where the product / quotient appears.
 reg         mul_pos_0, mul_pos_1, div_pos_0;
 wire        cur_mul_pos_0, cur_mul_pos_1, cur_div_pos_0;
+reg  [31:0] mul_result_hold_1;
+reg         mul_result_hold_1_valid;
 wire        div_stall;               // the divider is holding MEM this cycle
-wire        next_mul_pos_0, next_mul_pos_1, next_div_pos_0;
 
 // pc per slot, indexed by stage: pc_0[IF] is the fetch address; slot 2 only exists in ID.
 reg  [31:0] pc_0 [WB:IF] /* verilator split_var */;
@@ -313,6 +329,31 @@ wire        id_pair_swap_ok;
 wire        id_swap_do;
 wire        id_swap_mul;
 reg         mem_swap, wb_swap;
+
+// ID -> MEM single-pair skid buffer.  When MEM is stalled an issued pair is
+// held here; when the stall ends, the held pair moves to MEM.  A full skid
+// backpressures ID using the stall sampled at the previous edge, so the
+// combinational mem_pending path does not reach ID issue.  All instructions,
+// including branches, use this path.  A branch redirect is still generated at
+// ID by br_pend; if the branch is in this skid rather than MEM, the redirect's
+// flush is applied to the skid instead of MEM.
+reg         skid_valid_0, skid_valid_1;
+reg         skid_swap;
+reg         skid_mem_req;
+reg  [11:0] skid_premem_va_lo;
+reg  [IDMEM_BUS_W-1:0] skid_bus;
+reg         skid_gr_we_0, skid_gr_we_1;
+reg  [ 4:0] skid_dest_0, skid_dest_1;
+reg         skid_pend_q;
+wire [IDMEM_BUS_W-1:0] idmem_bus;
+wire        skid_valid;
+wire        skid_load;
+wire        skid_kill_0, skid_kill_1;
+wire        skid_valid_eff_0, skid_valid_eff_1;
+wire        mem_load_from_skid;
+wire        id_skid_hit_0, id_skid_hit_1;
+wire        idmem_premem_req;
+wire [11:0] idmem_premem_va_lo;
 
 // MEM stage registers
 reg  [31:0] alu_result_mem_0, alu_result_mem_1;
@@ -528,8 +569,13 @@ reg         br_pend_shift;              // the queue shifted >= 1: slot-1 ID lan
 // is registered in br_pend: the memory op is allowed into MEM normally and is
 // aborted there one cycle later by mem_abort, so premem_req must not depend
 // combinationally on the ID-stage branch miss.
-wire swap_branch_redirect = ~ wb_flush & br_pend & br_pend_took
-                          & ~ br_pend_1 & mem_swap;
+// If the branch was captured by the ID->MEM skid, the redirect has to select
+// the skid as the younger stage instead of MEM.  There is no branch marker in
+// the skid: br_pend_took means the branch left ID, and if it is not in MEM it
+// must be the valid skid pair.
+assign br_flush_skid = ~ wb_flush & br_pend & br_pend_took & skid_valid;
+assign swap_branch_redirect = ~ wb_flush & br_pend & br_pend_took
+                            & ~ br_pend_1 & mem_swap & ~ br_flush_skid;
 
 assign br_miss_id = br_miss_id_0 | br_miss_id_1;
 
@@ -548,6 +594,42 @@ always @(posedge clk) begin
     else       br_pend <= br_miss_id & ~ wb_flush;
 end
 
+assign skid_valid = skid_valid_0 | skid_valid_1;
+assign skid_load = id_issue_0 & (skid_valid | ~ allow[MEM]);
+assign skid_kill_0 = br_flush_skid & ~ br_pend_1 & skid_swap;
+assign skid_kill_1 = br_flush_skid & ~ br_pend_1 & ~ skid_swap;
+assign skid_valid_eff_0 = skid_valid_0 & ~ skid_kill_0 & ~ wb_flush;
+assign skid_valid_eff_1 = skid_valid_1 & ~ skid_kill_1 & ~ wb_flush;
+assign mem_load_from_skid = allow[MEM] & skid_valid;
+
+// ID backpressure must use the registered stall, not the combinational
+// mem_pending path.  The skid absorbs the first stalled cycle; a full skid
+// then backpressures ID according to the stall sampled at the previous edge.
+always @(posedge clk) begin
+    if (reset)             skid_pend_q <= 1'b0;
+    else if (wb_flush)     skid_pend_q <= 1'b0;
+    else                   skid_pend_q <= stall[MEM];
+end
+
+// A skid entry is older than anything still in ID.  Its result is not in the
+// normal MEM/WB forwarding network yet, so an ID operand that depends on it
+// must not issue; it waits until the skid entry has moved into MEM.  No data
+// bypass from the skid is added.
+assign skid_we_0 = skid_valid_0 & skid_gr_we_0 & (| skid_dest_0);
+assign skid_we_1 = skid_valid_1 & skid_gr_we_1 & (| skid_dest_1);
+assign id_skid_hit_0 = (skid_we_0
+                        & ((id_src1_used_0 & (id_rf_raddr1_0 == skid_dest_0))
+                         | (id_src2_used_0 & (id_rf_raddr2_0 == skid_dest_0))))
+                   | (skid_we_1
+                        & ((id_src1_used_0 & (id_rf_raddr1_0 == skid_dest_1))
+                         | (id_src2_used_0 & (id_rf_raddr2_0 == skid_dest_1))));
+assign id_skid_hit_1 = (skid_we_0
+                        & ((id_src1_used_1 & (id_rf_raddr1_1 == skid_dest_0))
+                         | (id_src2_used_1 & (id_rf_raddr2_1 == skid_dest_0))))
+                   | (skid_we_1
+                        & ((id_src1_used_1 & (id_rf_raddr1_1 == skid_dest_1))
+                         | (id_src2_used_1 & (id_rf_raddr2_1 == skid_dest_1))));
+
 assign flush   = wb_flush ? 4'b0111 :                    // IF / ID / MEM die, WB keeps going
                  br_pend  ? (br_pend_took ? 4'b0011 :    // pair issued: IF + ID
                                             4'b0001)     // held: IF, slot 2 dies via flush_slot_2
@@ -559,7 +641,8 @@ assign flush   = wb_flush ? 4'b0111 :                    // IF / ID / MEM die, W
 assign flush_slot_0 = flush | {1'b0, swap_branch_redirect, 2'b00};
 assign flush_slot_1 = flush | {wb_flush,
                                br_pend_took & br_pend & ~ br_pend_1
-                                 & ~ swap_branch_redirect,               // MEM
+                                 & ~ swap_branch_redirect
+                                 & ~ br_flush_skid,                      // MEM
                                br_pend & (br_pend_1 ? br_pend_shift : 1'b1), // ID
                                1'b0};
 assign flush_slot_2 = flush | {2'b0, br_pend, 1'b0};
@@ -641,22 +724,32 @@ end
 
 // ---- issue = dequeue from the ID queue ------------------------------------
 // Slot 0 leaves ID when neither ID (its operands) nor MEM blocks; slot 1 also
-// needs its own qualification.
-assign id_issue_0 = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & ~ csr_ser_busy;
-assign id_issue_1 = cur_valid_1[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & id_issue_1_ok
+// needs its own qualification.  A full skid backpressures ID by the registered
+// stall.
+assign id_issue_0 = cur_valid_0[ID] & ~ id_fw_pending_0
+                  & (~ skid_valid | ~ skid_pend_q)
+                  & ~ id_skid_hit_0
+                  & ~ csr_ser_busy;
+assign id_issue_1 = cur_valid_1[ID] & ~ id_fw_pending_0
+                  & (~ skid_valid | ~ skid_pend_q)
+                  & ~ id_skid_hit_1 & id_issue_1_ok
                   & ~ csr_ser_busy & id_issue_0;
 
 // ---- next_valid -----------------------------------------------------------
 // The source of the ID bit is the ID queue fill (id_next_valid_k) instead of
 // cur_valid & stall
 assign next_valid_0 = {cur_valid_0[MEM] & allow[MEM],                  // -> WB
-                       allow[MEM] ? id_issue_0 : cur_valid_0[MEM],      // -> MEM
+                       allow[MEM] ? (skid_valid ? skid_valid_eff_0
+                                               : id_issue_0)
+                                  : cur_valid_0[MEM],                  // -> MEM
                        id_next_valid_0,                        // -> ID
                        allow[IF] ? 1'b1 : cur_valid_0[IF]};    // -> IF
 
 // lane 1 follows lane 0 in program order; no independent advance/injection.
 assign next_valid_1 = {cur_valid_1[MEM] & allow[MEM],                  // -> WB
-                       allow[MEM] ? id_issue_1 : cur_valid_1[MEM],      // -> MEM
+                       allow[MEM] ? (skid_valid ? skid_valid_eff_1
+                                               : id_issue_1)
+                                  : cur_valid_1[MEM],                  // -> MEM
                        id_next_valid_1,                                 // -> ID
                        1'b0};
 
@@ -935,26 +1028,6 @@ end
 assign cur_mul_pos_0 = mul_pos_0 & ~ flush[MEM];
 assign cur_mul_pos_1 = mul_pos_1 & ~ flush[MEM];
 assign cur_div_pos_0 = div_pos_0 & ~ flush[MEM];
-
-assign next_mul_pos_0 = (id_issue_0 & ~ id_swap_mul & (| id_md_op_0[2:0]))
-                      | (~allow[MEM] & cur_mul_pos_0);
-assign next_mul_pos_1 = id_swap_mul
-                      | (id_issue_1 & (| id_md_op_1[2:0]))
-                      | (~allow[MEM] & cur_valid_1[MEM] & cur_mul_pos_1);
-assign next_div_pos_0 = (id_issue_0 & (| id_md_op_0[6:3])) | (~allow[MEM] & cur_div_pos_0);
-
-always @(posedge clk) begin
-    if (reset) begin
-        mul_pos_0 <= 1'b0;
-        mul_pos_1 <= 1'b0;
-        div_pos_0 <= 1'b0;
-    end
-    else begin
-        mul_pos_0 <= next_mul_pos_0;
-        mul_pos_1 <= next_mul_pos_1;
-        div_pos_0 <= next_div_pos_0;
-    end
-end
 
 // ===========================================================================
 // ID: slot 0, full decode
@@ -1302,6 +1375,7 @@ assign id_br_op_0    = {inst_jirl | inst_b | inst_bl, inst_bgeu, inst_bltu, inst
 assign id_br_base_0  = inst_jirl ? id_fw1_data_0 : pc_0[ID];
 assign id_br_offs_0  = (inst_b | inst_bl) ? br_offs_i26 : br_offs_i16;
 assign id_br_valid_0   = valid_0[ID] & ~ id_br_sent_0 & ~ id_fw_pending_0 & ~ br_pend
+                       & ~ id_skid_hit_0
                        & ~ csr_ser_busy;   // raw valid: no flush loop
 
 // "already resolved" flag of the instruction in slot 0.  It follows the
@@ -1326,7 +1400,7 @@ end
 // keep the redirect from eating a branch that is still sitting in ID.
 assign id_br_base_1  = id_br_base_is_rj_1 ? id_fw1_data_1 : pc_1[ID];
 assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok
-                     & ~ br_pend & ~ csr_ser_busy;
+                     & ~ id_skid_hit_1 & ~ br_pend & ~ csr_ser_busy;
 
 // "already resolved" flag of the instruction in slot 1: cleared whenever its
 // lane gets new content (slot 1 <- slot 2 / bubble / fetch), otherwise set by a
@@ -1619,7 +1693,8 @@ alu u_alu_1(
 
 // A swapped MUL stays with its operand-owning slot-0 multiplier.  Only the
 // completed product is moved to lane 1; do not route the operands through a
-// mux into the slot-1 multiplier.
+// mux into the slot-1 multiplier.  Multipliers capture on ID issue; the
+// slot-1 MEM result is protected separately below.
 mul u_mul_0(
     .clk    (clk            ),
     .allow  (id_issue_0     ),
@@ -1638,6 +1713,29 @@ mul u_mul_1(
     .result (mul_result_1   )
 );
 
+// Slot 1 can be held in MEM by the slot-0 memory/divider instruction.  A new
+// instruction entering the skid may advance a multiplier register and destroy
+// the product still needed by slot 1, so capture the first MEM-cycle result
+// once and keep it valid until the MEM pair advances.
+assign mul_result_mem_1_live = mem_swap ? mul_result_0 : mul_result_1;
+assign mul_result_mem_1_use  = mul_result_hold_1_valid
+                             ? mul_result_hold_1
+                             : mul_result_mem_1_live;
+
+always @(posedge clk) begin
+    if (reset) begin
+        mul_result_hold_1       <= 32'b0;
+        mul_result_hold_1_valid <= 1'b0;
+    end
+    else if (allow[MEM] || wb_flush || ~ cur_mul_pos_1) begin
+        mul_result_hold_1_valid <= 1'b0;
+    end
+    else if (~ mul_result_hold_1_valid) begin
+        mul_result_hold_1       <= mul_result_mem_1_live;
+        mul_result_hold_1_valid <= 1'b1;
+    end
+end
+
 // ===========================================================================
 // ID -> MEM
 // ===========================================================================
@@ -1654,59 +1752,131 @@ assign premem_excp_cause_0 = id_excp_cause_0
 assign premem_excp_1   = premem_ale_1;
 assign premem_csr_ctl_1 = premem_ale_1 ? (10'h1 << CSR_EXCP) : 10'h0;
 assign premem_excp_cause_1 = premem_ale_1 ? (13'h1 << EXCP_ALE) : 13'h0;
-assign premem_va_lo = id_swap_do ? alu_result_adder_lo_id_1
-                                 : alu_result_adder_lo_id_0;
+assign idmem_premem_req = cur_valid_0[ID] & ~ id_fw_pending_0
+                        & (id_swap_do ? id_mem_en_1 : (id_mem_en_0 | inst_cacop_0))
+                        & ~ (id_swap_do ? premem_excp_1 : premem_excp_0)
+                        & ~ csr_ser_busy;
+assign idmem_premem_va_lo = id_swap_do ? alu_result_adder_lo_id_1
+                                       : alu_result_adder_lo_id_0;
+assign premem_va_lo = skid_valid ? skid_premem_va_lo : idmem_premem_va_lo;
 // mem_pre is "the access that will enter MEM next cycle", and the mmu uses it
 // to keep its state machine running even while MEM is held.
 // mem_pre must mean "this access enters MEM at the next edge", exactly like the
-// ID -> MEM register update (allow[MEM] = ~stall[MEM]).  The divider holds MEM
-// with the mmu FSM still idle: without ~div_stall the FSM would start (and the
-// dcache would be looked up / refilled) for an access that is still waiting in
-// ID, using the stale mem_va of the divider (0) -- a bogus cache access that
-// evicts / refills a real line with garbage.
-assign premem_req   = cur_valid_0[ID] & ~ id_fw_pending_0
-                    & (id_swap_do ? id_mem_en_1 : (id_mem_en_0 | inst_cacop_0))
-                    & ~ (id_swap_do ? premem_excp_1 : premem_excp_0)
-                    & ~ div_stall & ~ csr_ser_busy;
+// ID -> MEM register update (allow[MEM] = ~stall[MEM]).  A memory op that is
+// still waiting in ID (because the skid is full, or because the divider holds
+// MEM) must not start the MMU.  Only the access actually entering MEM this
+// cycle -- direct ID or the skid head -- requests a lookup.
+assign premem_req   = ~ div_stall
+                    & (skid_valid ? (skid_mem_req & skid_valid_eff_0)
+                                  : idmem_premem_req);
+
+assign idmem_bus = {
+    id_swap_do ? pc_1[ID] : pc_0[ID],
+    id_swap_do ? {alu_result_id_1[31:12], alu_result_adder_lo_id_1}
+               : id_alu_op_0[0] ? {alu_result_id_0[31:12],
+                                   alu_result_adder_lo_id_0}
+                                : alu_result_id_0,
+    id_swap_do ? 7'b0 : id_md_op_0,
+    id_swap_do ? 32'b0 : id_src1_0,
+    id_swap_do ? 32'b0 : id_src2_0,
+    id_swap_do ? id_res_from_mem_1 : id_res_from_mem_0,
+    id_swap_do ? id_mem_we_1 : id_mem_we_0,
+    id_swap_do ? id_mem_en_1 : id_mem_en_0,
+    id_swap_do ? id_fw2_data_1 : id_fw2_data_0,
+    id_swap_do ? id_mem_size_1 : id_mem_size_0,
+    id_swap_do ? id_mem_zext_1 : id_mem_zext_0,
+    id_swap_do ? id_gr_we_1 : id_gr_we_0,
+    id_swap_do ? id_dest_1 : id_dest_0,
+    id_swap_do ? 14'b0 : id_csr_num_0,
+    id_swap_do ? premem_csr_ctl_1 : premem_csr_ctl_0,
+    id_swap_do ? 5'b0 : id_tlb_op_0,
+    id_swap_do ? 5'b0 : id_invtlb_op_0,
+    id_swap_do ? 1'b0 : inst_cacop_0,
+    id_swap_do ? 5'b0 : id_cacop_code_0,
+    id_swap_do ? premem_excp_cause_1 : premem_excp_cause_0,
+    id_swap_do ? 32'b0 : id_fw2_data_0,
+    id_swap_do ? 32'b0
+               : (id_csr_mask_ones_0 ? 32'hffffffff : id_fw1_data_0),
+    id_swap_do ? pc_0[ID] : pc_1[ID],
+    id_swap_do ? alu_result_id_0 : alu_result_id_1,
+    id_swap_do ? id_gr_we_0 : id_gr_we_1,
+    id_swap_do ? id_dest_0 : id_dest_1,
+    id_issue_0 & ~ id_swap_mul & (| id_md_op_0[2:0]),
+    id_swap_mul | (id_issue_1 & (| id_md_op_1[2:0])),
+    id_issue_0 & (| id_md_op_0[6:3])
+};
 
 always @(posedge clk) begin
-    if (allow[MEM]) begin
-        pc_0[MEM]          <= id_swap_do ? pc_1[ID] : pc_0[ID];
-        // In a matched pair B is the load/store in slot 1; its low 12
-        // address bits come from the early adder output, avoiding the full
-        // result mux on the memory-address path.
-        alu_result_mem_0  <= id_swap_do ? {alu_result_id_1[31:12],
-                                           alu_result_adder_lo_id_1}
-                                       : id_alu_op_0[0] ? {alu_result_id_0[31:12],
-                                                           alu_result_adder_lo_id_0}
-                                                        : alu_result_id_0;
-        md_op_mem_0       <= id_swap_do ? 7'b0 : id_md_op_0;
-        div_src1_mem      <= id_swap_do ? 32'b0 : id_src1_0;
-        div_src2_mem      <= id_swap_do ? 32'b0 : id_src2_0;
-        res_from_mem_0    <= id_swap_do ? id_res_from_mem_1 : id_res_from_mem_0;
-        mem_we_0          <= id_swap_do ? id_mem_we_1 : id_mem_we_0;
-        mem_en_0          <= id_swap_do ? id_mem_en_1 : id_mem_en_0;
-        mem_wdata_mem_0   <= id_swap_do ? id_fw2_data_1 : id_fw2_data_0;
-        mem_size_0        <= id_swap_do ? id_mem_size_1 : id_mem_size_0;
-        mem_zext_0        <= id_swap_do ? id_mem_zext_1 : id_mem_zext_0;
-        gr_we_0[MEM]      <= id_swap_do ? id_gr_we_1 : id_gr_we_0;
-        dest_0[MEM]       <= id_swap_do ? id_dest_1 : id_dest_0;
-        csr_num_0[MEM]    <= id_swap_do ? 14'b0 : id_csr_num_0;
-        csr_ctl_0[MEM]    <= id_swap_do ? premem_csr_ctl_1 : premem_csr_ctl_0;
-        tlb_op_0[MEM]     <= id_swap_do ? 5'b0 : id_tlb_op_0;
-        invtlb_op_0[MEM]  <= id_swap_do ? 5'b0 : id_invtlb_op_0;
-        cacop_0           <= id_swap_do ? 1'b0 : inst_cacop_0;
-        cacop_code_0      <= id_swap_do ? 5'b0 : id_cacop_code_0;
-        excp_cause_0[MEM] <= id_swap_do ? premem_excp_cause_1 : premem_excp_cause_0;
-        csr_wdata_0[MEM]  <= id_swap_do ? 32'b0 : id_fw2_data_0;
-        csr_mask_0[MEM]   <= id_swap_do ? 32'b0
-                                        : (id_csr_mask_ones_0 ? 32'hffffffff : id_fw1_data_0);
+    if (reset) begin
+        mul_pos_0 <= 1'b0;
+        mul_pos_1 <= 1'b0;
+        div_pos_0 <= 1'b0;
     end
-    if (allow[MEM]) begin
-        pc_1[MEM]         <= id_swap_do ? pc_0[ID] : pc_1[ID];
-        alu_result_mem_1 <= id_swap_do ? alu_result_id_0 : alu_result_id_1;
-        gr_we_1[MEM]     <= id_swap_do ? id_gr_we_0 : id_gr_we_1;
-        dest_1[MEM]      <= id_swap_do ? id_dest_0 : id_dest_1;
+    else if (allow[MEM]) begin
+        if (mem_load_from_skid)
+            {pc_0[MEM], alu_result_mem_0, md_op_mem_0, div_src1_mem,
+             div_src2_mem, res_from_mem_0, mem_we_0, mem_en_0,
+             mem_wdata_mem_0, mem_size_0, mem_zext_0, gr_we_0[MEM],
+             dest_0[MEM], csr_num_0[MEM], csr_ctl_0[MEM], tlb_op_0[MEM],
+             invtlb_op_0[MEM], cacop_0, cacop_code_0, excp_cause_0[MEM],
+             csr_wdata_0[MEM], csr_mask_0[MEM], pc_1[MEM], alu_result_mem_1,
+             gr_we_1[MEM], dest_1[MEM], mul_pos_0, mul_pos_1, div_pos_0}
+                <= skid_bus;
+        else
+            {pc_0[MEM], alu_result_mem_0, md_op_mem_0, div_src1_mem,
+             div_src2_mem, res_from_mem_0, mem_we_0, mem_en_0,
+             mem_wdata_mem_0, mem_size_0, mem_zext_0, gr_we_0[MEM],
+             dest_0[MEM], csr_num_0[MEM], csr_ctl_0[MEM], tlb_op_0[MEM],
+             invtlb_op_0[MEM], cacop_0, cacop_code_0, excp_cause_0[MEM],
+             csr_wdata_0[MEM], csr_mask_0[MEM], pc_1[MEM], alu_result_mem_1,
+             gr_we_1[MEM], dest_1[MEM], mul_pos_0, mul_pos_1, div_pos_0}
+                <= idmem_bus;
+    end
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        skid_valid_0 <= 1'b0;
+        skid_valid_1 <= 1'b0;
+        skid_swap <= 1'b0;
+        skid_gr_we_0 <= 1'b0;
+        skid_gr_we_1 <= 1'b0;
+        skid_dest_0 <= 5'b0;
+        skid_dest_1 <= 5'b0;
+        skid_mem_req <= 1'b0;
+        skid_premem_va_lo <= 12'b0;
+    end
+    else if (wb_flush) begin
+        skid_valid_0 <= 1'b0;
+        skid_valid_1 <= 1'b0;
+    end
+    else if (br_flush_skid) begin
+        if (allow[MEM]) begin
+            // the branch moves to MEM; the younger half was masked in
+            // next_valid, so the skid has nothing left to hold
+            skid_valid_0 <= 1'b0;
+            skid_valid_1 <= 1'b0;
+        end
+        else begin
+            skid_valid_0 <= skid_valid_eff_0;
+            skid_valid_1 <= skid_valid_eff_1;
+        end
+    end
+    else if (skid_load) begin
+        skid_valid_0 <= id_issue_0;
+        skid_valid_1 <= id_issue_1;
+        skid_bus <= idmem_bus;
+        skid_swap <= id_swap_do;
+        skid_gr_we_0 <= id_swap_do ? id_gr_we_1 : id_gr_we_0;
+        skid_gr_we_1 <= id_swap_do ? id_gr_we_0 : id_gr_we_1;
+        skid_dest_0 <= id_swap_do ? id_dest_1 : id_dest_0;
+        skid_dest_1 <= id_swap_do ? id_dest_0 : id_dest_1;
+        skid_mem_req <= idmem_premem_req;
+        skid_premem_va_lo <= idmem_premem_va_lo;
+    end
+    else if (allow[MEM] & skid_valid) begin
+        skid_valid_0 <= 1'b0;
+        skid_valid_1 <= 1'b0;
     end
 end
 
@@ -1716,7 +1886,8 @@ always @(posedge clk) begin
         wb_swap  <= 1'b0;
     end
     else begin
-        if (allow[MEM]) mem_swap <= id_swap_do;
+        if (allow[MEM])
+            mem_swap <= mem_load_from_skid ? skid_swap : id_swap_do;
         wb_swap <= mem_swap;
     end
 end
@@ -1847,8 +2018,7 @@ assign result_mem_0 = ({32{cur_mul_pos_0}} & mul_result_0) |
 
 // A swapped MUL computes in u_mul_0 but its product belongs to physical lane
 // 1; the slot-1 multiplier is used only by non-swapped slot-1 MULs.
-assign result_mem_1 = ({32{cur_mul_pos_1 & ~ mem_swap}} & mul_result_1) |
-                      ({32{cur_mul_pos_1 &   mem_swap}} & mul_result_0) |
+assign result_mem_1 = ({32{cur_mul_pos_1}} & mul_result_mem_1_use) |
                       ({32{~ cur_mul_pos_1}} & alu_result_mem_1);
 
 // The WB payload always mirrors MEM (allow[WB] is always 1); valid_wb_* is the
@@ -2021,12 +2191,12 @@ assign mem_tlb_cause = ({13{mem_tlb_chk}} &
 // load/store and slot 1 is the older ALU/MUL/branch.  Feed the older write on
 // port 0 and the younger on port 1 so the existing write-first bypass and the
 // RF write priority both let the program-order-younger instruction win.
-wire        rf_we_p0   = wb_swap ? rf_we_1   : rf_we_0;
-wire [ 4:0] rf_waddr_p0 = wb_swap ? rf_waddr_1 : rf_waddr_0;
-wire [31:0] rf_wdata_p0 = wb_swap ? rf_wdata_1 : rf_wdata_0;
-wire        rf_we_p1   = wb_swap ? rf_we_0   : rf_we_1;
-wire [ 4:0] rf_waddr_p1 = wb_swap ? rf_waddr_0 : rf_waddr_1;
-wire [31:0] rf_wdata_p1 = wb_swap ? rf_wdata_0 : rf_wdata_1;
+assign rf_we_p0   = wb_swap ? rf_we_1   : rf_we_0;
+assign rf_waddr_p0 = wb_swap ? rf_waddr_1 : rf_waddr_0;
+assign rf_wdata_p0 = wb_swap ? rf_wdata_1 : rf_wdata_0;
+assign rf_we_p1   = wb_swap ? rf_we_0   : rf_we_1;
+assign rf_waddr_p1 = wb_swap ? rf_waddr_0 : rf_waddr_1;
+assign rf_wdata_p1 = wb_swap ? rf_wdata_0 : rf_wdata_1;
 
 regfile u_regfile(
     .clk      (clk           ),
@@ -2286,20 +2456,20 @@ mmu u_mmu(
 // lanes in program order, reversing them for a swapped pair.  The only special
 // case is a WB redirect: the trigger (or the older swapped lane) retires, while
 // any younger WB lane is dropped.
-wire dbg0_valid = wb_swap ? valid_1[WB] : valid_0[WB];
-wire dbg1_valid = wb_flush ? 1'b0
-                           : (wb_swap ? valid_0[WB] : valid_1[WB]);
+assign dbg0_valid = wb_swap ? valid_1[WB] : valid_0[WB];
+assign dbg1_valid = wb_flush ? 1'b0
+                             : (wb_swap ? valid_0[WB] : valid_1[WB]);
 
-wire [31:0] dbg0_pc = wb_swap ? pc_1[WB] : pc_0[WB];
-wire [31:0] dbg1_pc = wb_swap ? pc_0[WB] : pc_1[WB];
-wire        dbg0_we = wb_swap ? rf_we_1 : (rf_we_0_arch | rf_we_csr);
-wire        dbg1_we = wb_swap ? (rf_we_0_arch | rf_we_csr) : rf_we_1;
-wire [ 4:0] dbg0_wnum = wb_swap ? dest_1[WB] : dest_0[WB];
-wire [ 4:0] dbg1_wnum = wb_swap ? dest_0[WB] : dest_1[WB];
-wire [31:0] dbg0_wdata = wb_swap ? result_wb_1
-                                 : (rf_we_csr ? rf_wdata_csr : result_wb_0);
-wire [31:0] dbg1_wdata = wb_swap ? (rf_we_csr ? rf_wdata_csr : result_wb_0)
-                                 : result_wb_1;
+assign dbg0_pc = wb_swap ? pc_1[WB] : pc_0[WB];
+assign dbg1_pc = wb_swap ? pc_0[WB] : pc_1[WB];
+assign dbg0_we = wb_swap ? rf_we_1 : (rf_we_0_arch | rf_we_csr);
+assign dbg1_we = wb_swap ? (rf_we_0_arch | rf_we_csr) : rf_we_1;
+assign dbg0_wnum = wb_swap ? dest_1[WB] : dest_0[WB];
+assign dbg1_wnum = wb_swap ? dest_0[WB] : dest_1[WB];
+assign dbg0_wdata = wb_swap ? result_wb_1
+                            : (rf_we_csr ? rf_wdata_csr : result_wb_0);
+assign dbg1_wdata = wb_swap ? (rf_we_csr ? rf_wdata_csr : result_wb_0)
+                            : result_wb_1;
 
 assign debug_wb_pc       = dbg0_valid ? dbg0_pc : 32'b0;
 assign debug_wb_rf_we    = {4{dbg0_valid & dbg0_we}};
