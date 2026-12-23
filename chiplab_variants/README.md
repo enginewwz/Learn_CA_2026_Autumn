@@ -7,7 +7,7 @@
 | 变体 | core RTL | 时钟 | 用途 |
 | --- | --- | --- | --- |
 | `main_2x` | main 分支（含 `id_alu_mul_decoder.v`、`mclk` 端口） | `cpu_clk=aclk/2`，core `mclk=aclk` | 当前 main 分支验证，2× 访存时钟 |
-| `lane_swap` | main + ALU/MUL/branch 与 load/store 的 lane swap，含同 pair WAW、branch miss 的年龄感知 flush、swap pair 的提前推进/注入；MUL 用 4×DSP48E1 计算 | `cpu_clk=aclk/2`，core `mclk=aclk` | 当前新增特性：slot 1 可放 load/store 并按年龄交换 lane；branch+mem 含 mispredict；A 推进后清 `mem_swap` 再复用原 WAW kill 逻辑；A=MUL 时乘积从 slot0 换到 slot1，不再换操作数 |
+| `lane_swap` | main + ALU/MUL/branch 与 load/store 的 lane swap，含同 pair WAW、branch miss 的年龄感知 flush、swap pair 的提前推进/注入；MUL 用 4×DSP48E1 计算 | `cpu_clk=aclk/2`，core `mclk=aclk` | 当前新增特性：slot 1 可放 load/store 并按年龄交换 lane；branch+mem 含 mispredict；A 推进后清 `mem_swap` 再复用原 WAW kill 逻辑；A=MUL 时乘积从 slot0 换到 slot1，不再换操作数；id_inject 支持 ALU/MUL/branch，注入 MUL 用 `mem_inject_mul` 在 MEM 级把 slot0 乘积换到 lane1 |
 | `samefreq_2clk` | main 分支（含 `mclk` 端口） | `cpu_clk=aclk`，core `mclk=aclk` | 两时钟域同频率；测试保留 `mclk` 接口的其他实现 |
 | `samefreq_single` | high-freq 分支（含 `decode_full.v`，无 `mclk` 端口） | 全部共用 `aclk` | 之前 ID/IS 拆分 + AXI 同频的那版实现 |
 | `refcore` | `ref-core/myCPU` 参考核 + 行为级 cache BRAM 模型 | 全部共用 `aclk` | 静态分析/性能对照实验（参考核不支持 `cacop`，chiplab 启动代码需要临时打补丁） |
