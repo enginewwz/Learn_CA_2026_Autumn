@@ -1705,9 +1705,12 @@ alu_slot1 u_alu_1(
     .alu_result (alu_result_id_1)
 );
 
+// A swapped MUL stays with its operand-owning slot-0 multiplier.  Only the
+// completed product is moved to lane 1; do not route the operands through a
+// mux into the slot-1 multiplier.
 mul u_mul_0(
     .clk    (clk            ),
-    .allow  (id_issue_0 & ~ id_swap_mul),
+    .allow  (id_issue_0     ),
     .src1   (id_src1_0      ),
     .src2   (id_src2_0      ),
     .md_op  (id_md_op_0     ),
@@ -1716,10 +1719,10 @@ mul u_mul_0(
 
 mul u_mul_1(
     .clk    (clk            ),
-    .allow  (id_swap_do ? (id_issue_0 & (| id_md_op_0[2:0])) : id_issue_1),
-    .src1   (id_swap_do ? id_src1_0 : id_src1_1),
-    .src2   (id_swap_do ? id_src2_0 : id_src2_1),
-    .md_op  (id_swap_do ? id_md_op_0 : id_md_op_1),
+    .allow  (id_issue_1 & ~ id_swap_do),
+    .src1   (id_src1_1      ),
+    .src2   (id_src2_1      ),
+    .md_op  (id_md_op_1     ),
     .result (mul_result_1   )
 );
 
@@ -1946,7 +1949,10 @@ assign result_mem_0 = ({32{cur_mul_pos_0}} & mul_result_0) |
                       ({32{~ cur_mul_pos_0 & ~ cur_div_pos_0}} &
                        (res_from_mem_0 ? mem_result : alu_result_mem_0));
 
-assign result_mem_1 = ({32{cur_mul_pos_1}} & mul_result_1) |
+// A swapped MUL computes in u_mul_0 but its product belongs to physical lane
+// 1; the slot-1 multiplier is used only by non-swapped slot-1 MULs.
+assign result_mem_1 = ({32{cur_mul_pos_1 & ~ mem_swap}} & mul_result_1) |
+                      ({32{cur_mul_pos_1 &   mem_swap}} & mul_result_0) |
                       ({32{~ cur_mul_pos_1}} & alu_result_mem_1);
 
 // The WB payload always mirrors MEM (allow[WB] is always 1); valid_wb_* is the

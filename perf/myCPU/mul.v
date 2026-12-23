@@ -12,126 +12,44 @@ localparam MUL_W   = 0;
 localparam MULH_W  = 1;
 localparam MULH_WU = 2;
 
-// the single internal register stage: the tree collapsed to two vectors
-reg [63:0] ws, wc;
-reg [ 6:0] md1;               // mul/div select, delayed with the tree
-reg [63:0] nneg;
+// 32x32 split into four 17x17 signed pieces.  Each piece maps to one
+// DSP48E1 25x18 multiplier on Artix-7; the registered DSP outputs are the
+// stage-1 boundary (ID -> MEM), and the cross/outer sum is combinational in
+// MEM before the existing WB register.  Latency is unchanged from the old
+// Booth/Wallace multiplier.
+wire signed [16:0] al = {1'b0, src1[15:0]};
+wire signed [16:0] bl = {1'b0, src2[15:0]};
+wire               signed_op = md_op[MULH_W];
+wire signed [16:0] ah = {signed_op & src1[31], src1[31:16]};
+wire signed [16:0] bh = {signed_op & src2[31], src2[31:16]};
+// mul.w wins over the high-word selects, matching the previous behavior even
+// for the multi-hot md_op encodings covered by the differential testbench.
+wire               hi_sel  = ~ md_op[MUL_W] & (md_op[MULH_W] | md_op[MULH_WU]);
 
-// ---------------------------------------------------------------- output
+(* use_dsp = "yes" *) reg signed [33:0] ll;
+(* use_dsp = "yes" *) reg signed [33:0] lh;
+(* use_dsp = "yes" *) reg signed [33:0] hl;
+(* use_dsp = "yes" *) reg signed [33:0] hh;
+reg hi_sel_m1;
 
-// Booth encoding
-wire        signed_op;
-wire [63:0] Aext;
-wire        sb;
-wire [34:0] bx;
-wire [63:0] pp  [0:16];
-wire [16:0] negc;
-
-// Wallace levels
-wire [63:0] L1 [0:11];
-wire [63:0] L2 [0:7];
-wire [63:0] L3 [0:5];
-wire [63:0] L4 [0:3];
-wire [63:0] L5 [0:2];
-wire [63:0] wsum, wcarry;
-
-genvar  g;
-integer k;
-
-// operand extension: the only bit that distinguishes signed from unsigned
-assign signed_op = md_op[MULH_W];
-assign Aext      = signed_op ? {{32{src1[31]}}, src1[31:0]} : {32'b0, src1[31:0]};
-assign sb        = signed_op & src2[31];
-
-// bx[0] = x[-1] = 0, bx[1..32] = b[0..31], bx[33] = x[32] = sb, bx[34] = x[33] = sb
-assign bx = {sb, sb, src2, 1'b0};
-
-// Booth digits + partial products
-generate
-    for (g = 0; g < 17; g = g + 1) begin : g_booth
-        wire        p0, p1, p2, dbl, sgl, nz, neg;
-        wire [63:0] mag;
-
-        assign p0  = bx[2*g];
-        assign p1  = bx[2*g+1];
-        assign p2  = bx[2*g+2];
-        assign dbl = (p1 & p0 & ~p2) | (~p1 & ~p0 & p2);
-        assign sgl = (p1 ^ p0) & ~dbl;
-        assign nz  = dbl | sgl;
-        assign neg = p2;
-        assign mag = dbl ? {Aext[62:0], 1'b0} : Aext;   // 1x or 2x
-        // invert first, then shift: the +1 rides up to column 2*g
-        assign pp[g]  = nz ? (neg ? ((~mag) << (2*g)) : (mag << (2*g))) : 64'b0;
-        assign negc[g] = neg & nz;
-    end
-endgenerate
-
-always @(*) begin
-    nneg = 64'b0;
-    for (k = 0; k < 17; k = k + 1) nneg[2*k] = negc[k];
-end
-
-// Wallace levels L1..L6: 18 -> 12 -> 8 -> 6 -> 4 -> 3 -> 2 (all combinational)
-generate
-    for (g = 0; g < 5; g = g + 1) begin : g_l1
-        csa64 u(.a(pp[3*g]), .b(pp[3*g+1]), .c(pp[3*g+2]),
-                .s(L1[2*g]), .co(L1[2*g+1]));
-    end
-endgenerate
-csa64 u_l1f(.a(pp[15]), .b(pp[16]), .c(nneg),
-            .s(L1[10]), .co(L1[11]));
-
-generate
-    for (g = 0; g < 4; g = g + 1) begin : g_l2
-        csa64 u(.a(L1[3*g]), .b(L1[3*g+1]), .c(L1[3*g+2]),
-                .s(L2[2*g]), .co(L2[2*g+1]));
-    end
-endgenerate
-
-// L3..L6, all in the same cycle as L1/L2
-generate
-    for (g = 0; g < 2; g = g + 1) begin : g_l3
-        csa64 u(.a(L2[3*g]), .b(L2[3*g+1]), .c(L2[3*g+2]),
-                .s(L3[2*g]), .co(L3[2*g+1]));
-    end
-endgenerate
-assign L3[4] = L2[6];
-assign L3[5] = L2[7];
-
-generate
-    for (g = 0; g < 2; g = g + 1) begin : g_l4
-        csa64 u(.a(L3[3*g]), .b(L3[3*g+1]), .c(L3[3*g+2]),
-                .s(L4[2*g]), .co(L4[2*g+1]));
-    end
-endgenerate
-
-csa64 u_l5(.a(L4[0]), .b(L4[1]), .c(L4[2]), .s(L5[0]), .co(L5[1]));
-assign L5[2] = L4[3];
-
-csa64 u_l6(.a(L5[0]), .b(L5[1]), .c(L5[2]), .s(wsum), .co(wcarry));
-
-// the only register stage: the two vectors the tree collapsed to
 always @(posedge clk) begin
     if (allow) begin
-        ws  <= wsum;
-        wc  <= wcarry;
-        md1 <= md_op;
+        ll      <= al * bl;
+        lh      <= al * bh;
+        hl      <= ah * bl;
+        hh      <= ah * bh;
+        hi_sel_m1 <= hi_sel;
     end
 end
 
-//--------------------------------------------------------------- final CPA
-(* keep = "true", dont_touch = "true" *) wire [63:0] prod;
-wire        hi_sel;
-wire [31:0] sel_w;
+// The cross sum and outer terms are aligned as in a 16-bit split:
+//   product = {hh, ll} + ({lh + hl} << 16)
+// Only the bits that can affect bits 63:0 are retained.
+wire signed [33:0] cross_sum = lh + hl;
+wire        [63:0] outer_terms = {hh[31:0], ll[31:0]};
+wire        [47:0] upper = outer_terms[63:16] + {{14{cross_sum[33]}}, cross_sum};
+wire        [63:0] product = {upper, outer_terms[15:0]};
 
-assign prod = ws + wc;
-
-// high/low select: mul.w wins, then mulh.w / mulh.wu, else low
-assign hi_sel = ~md1[MUL_W] & (md1[MULH_W] | md1[MULH_WU]);
-
-assign sel_w = hi_sel ? prod[63:32] : prod[31:0];
-
-// combinational output (the caller / MEM registers it)
-assign result = sel_w;
+assign result = hi_sel_m1 ? product[63:32] : product[31:0];
 
 endmodule
