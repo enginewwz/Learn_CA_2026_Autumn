@@ -414,9 +414,7 @@ wire        id_src1_is_pc_0, id_src2_is_imm_0, id_csr_mask_ones_0;
 wire [ 4:0] id_rf_raddr1_0, id_rf_raddr2_0;
 wire [31:0] id_imm_0, id_src1_0, id_src2_0, alu_result_id_0;
 wire [11:0] alu_result_adder_lo_id_0;     // slot 0 low half, for the dcache index
-wire        inst_cacop_0;
 
-// ID decode, slot 1 (ALU / mul / branch) --> id_alu_mul_decoder module
 wire        id_legal_1;
 // slot 1 can resolve a branch of its own
 wire        id_is_br_1, id_br_base_is_rj_1, id_gr_we_1;
