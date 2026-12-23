@@ -255,6 +255,7 @@ wire        id_src1_is_pc_0, id_src2_is_imm_0, id_csr_mask_ones_0;
 wire [ 4:0] id_rf_raddr1_0, id_rf_raddr2_0;
 wire [31:0] id_imm_0, id_src1_0, id_src2_0, alu_result_id_0;
 wire [11:0] alu_result_adder_lo_id_0;     // slot 0 low half, for the dcache index
+wire [11:0] alu_result_adder_lo_id_1;     // slot 1 low half, swapped memory index
 wire        inst_cacop_0;
 
 // ID decode, slot 1 (ALU / mul / branch) --> id_alu_mul_decoder module
@@ -1597,7 +1598,7 @@ assign id_src2_1 = id_src2_is_imm_1 ? id_imm_1 : id_fw2_data_1;
 // ID units: the ALU computes the result / the load-store address here, and the
 // multiplier's Booth + Wallace tree collapses the product to (ws, wc) here.
 // Both results are registered into MEM at the ID/MEM edge.
-alu_slot0 u_alu_0(
+alu u_alu_0(
     .alu_op                 (id_alu_op_0                ),
     .src1                   (id_src1_0                  ),
     .src2                   (id_src2_0                  ),
@@ -1605,11 +1606,12 @@ alu_slot0 u_alu_0(
     .alu_result_adder_lo    (alu_result_adder_lo_id_0   )
 );
 
-alu_slot1 u_alu_1(
-    .alu_op     (id_alu_op_1   ),
-    .src1       (id_src1_1     ),
-    .src2       (id_src2_1     ),
-    .alu_result (alu_result_id_1)
+alu u_alu_1(
+    .alu_op                 (id_alu_op_1                ),
+    .src1                   (id_src1_1                  ),
+    .src2                   (id_src2_1                  ),
+    .alu_result             (alu_result_id_1            ),
+    .alu_result_adder_lo    (alu_result_adder_lo_id_1   )
 );
 
 // A swapped MUL stays with its operand-owning slot-0 multiplier.  Only the
@@ -1636,10 +1638,10 @@ mul u_mul_1(
 // ===========================================================================
 // ID -> MEM
 // ===========================================================================
-assign premem_ale_0   = id_mem_en_0 & ((id_mem_size_0[SIZE_HALF] &    alu_result_id_0[0]   |
-                                        id_mem_size_0[SIZE_WORD] & (| alu_result_id_0[1:0])));
-assign premem_ale_1   = id_mem_en_1 & ((id_mem_size_1[SIZE_HALF] &    alu_result_id_1[0]   |
-                                        id_mem_size_1[SIZE_WORD] & (| alu_result_id_1[1:0])));
+assign premem_ale_0   = id_mem_en_0 & ((id_mem_size_0[SIZE_HALF] &    alu_result_adder_lo_id_0[0]   |
+                                        id_mem_size_0[SIZE_WORD] & (| alu_result_adder_lo_id_0[1:0])));
+assign premem_ale_1   = id_mem_en_1 & ((id_mem_size_1[SIZE_HALF] &    alu_result_adder_lo_id_1[0]   |
+                                        id_mem_size_1[SIZE_WORD] & (| alu_result_adder_lo_id_1[1:0])));
 assign premem_int_take = int_o;
 assign premem_excp_0   = premem_ale_0 | premem_int_take | id_csr_ctl_0[CSR_EXCP];
 assign premem_csr_ctl_0 = id_csr_ctl_0 | (premem_excp_0 ? (10'h1 << CSR_EXCP) : 10'h0);
@@ -1649,7 +1651,7 @@ assign premem_excp_cause_0 = id_excp_cause_0
 assign premem_excp_1   = premem_ale_1;
 assign premem_csr_ctl_1 = premem_ale_1 ? (10'h1 << CSR_EXCP) : 10'h0;
 assign premem_excp_cause_1 = premem_ale_1 ? (13'h1 << EXCP_ALE) : 13'h0;
-assign premem_va_lo = id_swap_do ? alu_result_id_1[11:0]
+assign premem_va_lo = id_swap_do ? alu_result_adder_lo_id_1
                                  : alu_result_adder_lo_id_0;
 // mem_pre is "the access that will enter MEM next cycle", and the mmu uses it
 // to keep its state machine running even while MEM is held.
@@ -1671,7 +1673,14 @@ assign premem_req   = cur_valid_0[ID] & ~ id_fw_pending_0
 always @(posedge clk) begin
     if (allow[MEM]) begin
         pc_0[MEM]          <= id_swap_do ? pc_1[ID] : pc_0[ID];
-        alu_result_mem_0  <= id_swap_do ? alu_result_id_1 : alu_result_id_0;
+        // In a matched pair B is the load/store in slot 1; its low 12
+        // address bits come from the early adder output, avoiding the full
+        // result mux on the memory-address path.
+        alu_result_mem_0  <= id_swap_do ? {alu_result_id_1[31:12],
+                                           alu_result_adder_lo_id_1}
+                                       : id_alu_op_0[0] ? {alu_result_id_0[31:12],
+                                                           alu_result_adder_lo_id_0}
+                                                        : alu_result_id_0;
         md_op_mem_0       <= id_swap_do ? 7'b0 : id_md_op_0;
         div_src1_mem      <= id_swap_do ? 32'b0 : id_src1_0;
         div_src2_mem      <= id_swap_do ? 32'b0 : id_src2_0;

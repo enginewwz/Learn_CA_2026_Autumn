@@ -1,8 +1,7 @@
-// slot 0 ALU: computes the result and the load-store address.  The add / sub
-// are split into a 12bit and a 20bit adder so the low half (the dcache index /
-// offset of the address, used one cycle early) is ready before the carry into
-// the high half.
-module alu_slot0(
+// Integer ALU, instantiated once per slot.  The add is split into a 12-bit and
+// a 20-bit adder so the low half (the dcache index / offset of a load-store
+// address, used one cycle early) is ready before the carry into the high half.
+module alu(
   input  wire [11:0] alu_op,
   input  wire [31:0] src1,
   input  wire [31:0] src2,

@@ -33,5 +33,6 @@ fi
 
 echo "sync $SRC -> $HERE"
 cp "$SRC"/*.v "$HERE"/
+rm -f "$HERE/alu_slot0.v" "$HERE/alu_slot1.v"
 cp "$CACHE_MODEL" "$HERE/cache_ram_sim.v"
 echo "done"
