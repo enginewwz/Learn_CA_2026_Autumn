@@ -1,6 +1,7 @@
 #!/bin/bash
 # Switch the active chiplab_testbench between saved clock/RTL variants.
 #   ./chiplab_variants/switch.sh main_2x           # main RTL: core=aclk/2, mclk=aclk (2x memory)
+#   ./chiplab_variants/switch.sh lane_swap         # main RTL + ALU/MUL <-> mem lane swap
 #   ./chiplab_variants/switch.sh samefreq_2clk     # main RTL, cpu_clk=aclk (two clock ports, same freq)
 #   ./chiplab_variants/switch.sh samefreq_single   # high-freq RTL: single clock, no mclk
 set -euo pipefail
@@ -9,7 +10,7 @@ DEST="$ROOT/chiplab_testbench"
 V="${1:-}"
 OVER="$ROOT/chiplab_variants/$V"
 if [ ! -d "$OVER/IP/myCPU" ]; then
-    echo "usage: $0 {main_2x|samefreq_2clk|samefreq_single}" >&2
+    echo "usage: $0 {main_2x|lane_swap|samefreq_2clk|samefreq_single|refcore}" >&2
     exit 1
 fi
 

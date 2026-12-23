@@ -77,3 +77,7 @@ timing_report.txt
 # rm local testbench
 local_testbench/
 chiplab_testbench/
+
+# ref core
+ref-core/
+chiplab_variants/refcore/

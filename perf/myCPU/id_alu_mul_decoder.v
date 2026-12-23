@@ -2,6 +2,11 @@ module id_alu_mul_decoder(
     input  wire [31:0] inst,
     input  wire        pred_taken,   // the branch predictor marked it taken
     output wire        legal,        // alu / mul / branch: slot 1 may issue it
+    output wire        is_mem,       // load / store: a swap-pair candidate
+    output wire        is_load,
+    output wire        is_store,
+    output wire [ 2:0] mem_size,     // one-hot access size, same encoding as slot 0
+    output wire        mem_zext,
 
     // branch class: slot 1 can resolve a branch of its own (the top decides
     // whether it is allowed to, see slot1_br_ok there)
@@ -30,6 +35,9 @@ module id_alu_mul_decoder(
 localparam MUL_W    = 0;
 localparam MULH_W   = 1;
 localparam MULH_WU  = 2;
+localparam SIZE_BYTE = 0;
+localparam SIZE_HALF = 1;
+localparam SIZE_WORD = 2;
 
 wire [ 5:0] op_31_26;
 wire [ 3:0] op_25_22;
@@ -82,6 +90,29 @@ assign inst_xori   = op_31_26_d[6'h00] & op_25_22_d[4'hf];
 
 assign inst_lu12i_w   = op_31_26_d[6'h05] & ~ inst[25];
 assign inst_pcaddu12i = op_31_26_d[6'h07];
+
+// ---------------------------------------------------------------- MEM group
+// Same opcode map as slot 0.  A load/store in slot 1 is only issued when the
+// pair is steered through the swap path in the top.
+wire inst_ld_w, inst_ld_h, inst_ld_b, inst_ld_bu, inst_ld_hu;
+wire inst_st_w, inst_st_h, inst_st_b;
+
+assign inst_ld_w  = op_31_26_d[6'h0a] & op_25_22_d[4'h2];
+assign inst_ld_h  = op_31_26_d[6'h0a] & op_25_22_d[4'h1];
+assign inst_ld_b  = op_31_26_d[6'h0a] & op_25_22_d[4'h0];
+assign inst_ld_bu = op_31_26_d[6'h0a] & op_25_22_d[4'h8];
+assign inst_ld_hu = op_31_26_d[6'h0a] & op_25_22_d[4'h9];
+assign inst_st_w  = op_31_26_d[6'h0a] & op_25_22_d[4'h6];
+assign inst_st_h  = op_31_26_d[6'h0a] & op_25_22_d[4'h5];
+assign inst_st_b  = op_31_26_d[6'h0a] & op_25_22_d[4'h4];
+
+assign is_load  = inst_ld_w | inst_ld_h | inst_ld_b | inst_ld_bu | inst_ld_hu;
+assign is_store = inst_st_w | inst_st_h | inst_st_b;
+assign is_mem   = is_load | is_store;
+assign mem_size[SIZE_BYTE] = inst_ld_b | inst_ld_bu | inst_st_b;
+assign mem_size[SIZE_HALF] = inst_ld_h | inst_ld_hu | inst_st_h;
+assign mem_size[SIZE_WORD] = inst_ld_w | inst_st_w;
+assign mem_zext = inst_ld_bu | inst_ld_hu;
 
 // ---------------------------------------------------------------- MUL group
 wire inst_mul_w, inst_mulh_w, inst_mulh_wu;
@@ -141,12 +172,13 @@ assign legal = ((alu_rr
              | inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori
              | inst_lu12i_w | inst_pcaddu12i
              | inst_mul_w | inst_mulh_w | inst_mulh_wu) & ~ pred_taken)
-             | is_br;
+             | is_br | (is_mem & ~ pred_taken);
 
 // slot 1 can also be a branch now; a stale "predicted taken" mark only keeps
 // the alu / mul classes out (their prediction would be meaningless)
 
-assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_pcaddu12i | inst_bl | inst_jirl;
+assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_pcaddu12i | inst_bl | inst_jirl
+                  | is_mem;
 assign alu_op[ 1] = inst_sub_w;
 assign alu_op[ 2] = inst_slt | inst_slti;
 assign alu_op[ 3] = inst_sltu | inst_sltui;
@@ -170,18 +202,25 @@ assign dest      = inst_bl ? 5'd1 : inst[4:0];
 assign rf_raddr1 = inst[9:5];
 // a bcc compares rj against rd, and rd is the *5 bit low* field (inst[4:0]),
 // not rk (inst[14:10]: that is the alu / mul second source)
-assign rf_raddr2 = bcc ? inst[4:0] : inst[14:10];
+// A store's data is also in the low rd field, like bcc's second compare.
+assign rf_raddr2 = (bcc | is_store) ? inst[4:0] : inst[14:10];
 
 // lu12i takes only the immediate, pcaddu12i only pc + immediate.
 // A link branch computes rd = pc + 4 out of the alu; its compare operands (rj
 // for jirl, rj + rd for a bcc) still have to be forwarded, which is what
 // src1_used / src2_used express (they drive the operand-pending stall).
-assign src1_used    = is_br ? (bcc | inst_jirl)
+// Memory: rj is always the base; a store's data is used as source 2 and the
+// address offset is still an immediate (the top forwards the store data
+// separately, just like slot 0).
+assign src1_used    = is_mem ? 1'b1
+                            : is_br ? (bcc | inst_jirl)
                             : legal & ~ (inst_lu12i_w | inst_pcaddu12i);
-assign src2_used    = is_br ? bcc
+assign src2_used    = is_mem ? is_store
+                            : is_br ? bcc
                             : alu_rr | inst_mul_w | inst_mulh_w | inst_mulh_wu;
-assign src1_is_pc   = inst_pcaddu12i | inst_bl | inst_jirl;
-assign src2_is_imm  = is_br ? (inst_bl | inst_jirl) : legal & ~ src2_used;
+assign src1_is_pc   = is_mem ? 1'b0 : (inst_pcaddu12i | inst_bl | inst_jirl);
+assign src2_is_imm  = is_mem ? 1'b1
+                            : is_br ? (inst_bl | inst_jirl) : legal & ~ src2_used;
 
 wire [11:0] i12;
 wire [19:0] i20;
@@ -198,7 +237,7 @@ assign imm = (inst_bl | inst_jirl) ? 32'd4         :   // link: pc + 4
              need_ui12 ? {20'b0, i12[11:0]}        :
                          {{20{i12[11]}}, i12[11:0]};
 
-// b / bcc write no register; everything else slot 1 accepts does
-assign gr_we = ~ is_br | inst_bl | inst_jirl;
+// b / bcc write no register; a store writes no register either
+assign gr_we = is_mem ? is_load : (~ is_br | inst_bl | inst_jirl);
 
 endmodule
