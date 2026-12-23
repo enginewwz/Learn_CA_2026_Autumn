@@ -160,7 +160,7 @@ reg [63:0]  pp_mem_memread, pp_mem_refill, pp_mem_tlb, pp_mem_wb;
 reg [63:0]  pp_br, pp_bp_miss, pp_cond, pp_cond_miss, pp_dir_miss, pp_tgt_miss, pp_false_pred;
 reg [63:0]  pp_ic_use, pp_ic_hit, pp_ic_refill, pp_dc_use, pp_dc_hit, pp_dc_refill;
 reg [63:0]  pp_dc_ld_miss, pp_dc_st_miss;
-reg [63:0]  pp_issue0, pp_issue1, pp_inject, pp_early;
+reg [63:0]  pp_issue0, pp_issue1;
 reg [63:0]  pp_id_fw, pp_id_csr, pp_br_pend;
 
 task perf_probe_clear;
@@ -175,7 +175,7 @@ task perf_probe_clear;
         pp_ic_use<=0; pp_ic_hit<=0; pp_ic_refill<=0;
         pp_dc_use<=0; pp_dc_hit<=0; pp_dc_refill<=0;
         pp_dc_ld_miss<=0; pp_dc_st_miss<=0;
-        pp_issue0<=0; pp_issue1<=0; pp_inject<=0; pp_early<=0;
+        pp_issue0<=0; pp_issue1<=0;
         pp_id_fw<=0; pp_id_csr<=0; pp_br_pend<=0;
     end
 endtask
@@ -191,8 +191,8 @@ task perf_probe_print;
         ic_rate = (pp_ic_use != 0) ? (pp_ic_use - pp_ic_hit) * 100.0 / pp_ic_use : 0.0;
         dc_rate = (pp_dc_use != 0) ? (pp_dc_use - pp_dc_hit) * 100.0 / pp_dc_use : 0.0;
         $display("=== PERF_PROBE window %0d phase=%0d ===", id, phase);
-        $display("  cycles=%0d instructions=%0d IPC=%.3f no_retire=%0d dual=%0d issue0=%0d issue1=%0d inject=%0d early=%0d",
-                 pp_cycles, pp_inst, ipc, pp_no_ret, pp_dual, pp_issue0, pp_issue1, pp_inject, pp_early);
+        $display("  cycles=%0d instructions=%0d IPC=%.3f no_retire=%0d dual=%0d issue0=%0d issue1=%0d",
+                 pp_cycles, pp_inst, ipc, pp_no_ret, pp_dual, pp_issue0, pp_issue1);
         $display("  IF_stall=%0d (%.1f%%) if_pending=%0d (%.1f%%) queue_full=%0d if_memread=%0d if_refill=%0d if_tlb=%0d if_other=%0d",
                  pp_if_stall, pp_if_stall*100.0/pp_cycles,
                  pp_if_wait, pp_if_wait*100.0/pp_cycles, pp_if_qfull,
@@ -220,13 +220,14 @@ always @(posedge cpu_clk) begin
             perf_probe_clear;
         end else if (perf_probe_on && open_trace) begin
             pp_cycles <= pp_cycles + 1;
-            pp_inst   <= pp_inst + soc.cpu.u_cpu.cq_retire_count;
-            if (soc.cpu.u_cpu.cq_retire_count == 0) pp_no_ret <= pp_no_ret + 1;
-            if (soc.cpu.u_cpu.cq_retire_count == 2) pp_dual <= pp_dual + 1;
+            pp_inst   <= pp_inst + soc.cpu.u_cpu.debug_wb_valid
+                                 + soc.cpu.u_cpu.debug_wb_valid_1;
+            if (!soc.cpu.u_cpu.debug_wb_valid && !soc.cpu.u_cpu.debug_wb_valid_1)
+                pp_no_ret <= pp_no_ret + 1;
+            if (soc.cpu.u_cpu.debug_wb_valid && soc.cpu.u_cpu.debug_wb_valid_1)
+                pp_dual <= pp_dual + 1;
             pp_issue0 <= pp_issue0 + soc.cpu.u_cpu.id_issue_0;
             pp_issue1 <= pp_issue1 + soc.cpu.u_cpu.id_issue_1;
-            pp_inject <= pp_inject + soc.cpu.u_cpu.id_inject;
-            pp_early  <= pp_early + (soc.cpu.u_cpu.slot1_advance & ~soc.cpu.u_cpu.allow[2]);
 
             pp_if_stall <= pp_if_stall + soc.cpu.u_cpu.stall[0];
             if (soc.cpu.u_cpu.stall[0]) begin

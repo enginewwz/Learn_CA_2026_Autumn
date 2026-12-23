@@ -54,11 +54,13 @@ module mycpu_top(
     output wire [ 3:0] debug_wb_rf_we,
     output wire [ 4:0] debug_wb_rf_wnum,
     output wire [31:0] debug_wb_rf_wdata,
+    output wire        debug_wb_valid,
     // trace debug interface: slot 1 (the younger one, never valid alone)
     output wire [31:0] debug_wb_pc_1,
     output wire [ 3:0] debug_wb_rf_we_1,
     output wire [ 4:0] debug_wb_rf_wnum_1,
-    output wire [31:0] debug_wb_rf_wdata_1
+    output wire [31:0] debug_wb_rf_wdata_1,
+    output wire        debug_wb_valid_1
 );
 
 wire clk;
@@ -238,10 +240,6 @@ wire [ 1:0] id_shift_bht_0,  id_shift_bht_1,  id_shift_bht_2;
 wire [11:0] id_shift_bht_idx_0, id_shift_bht_idx_1, id_shift_bht_idx_2;
 wire [31:0] id_shift_ptgt_0, id_shift_ptgt_1, id_shift_ptgt_2;
 wire        id_issue_0, id_issue_1, id_issue_1_ok;
-wire        id_inject;                 // ID slot 0 ALU/MUL/branch into MEM lane 1
-wire        id_inject_mul_ok, id_inject_br_ok;
-wire        id_inject_mul, id_inject_br;
-wire        id_alu_only_0;
 
 // ID decode, slot 0
 wire [11:0] id_alu_op_0;
@@ -275,9 +273,6 @@ wire [31:0] br_target_id_1;
 wire        br_miss_id_1;
 wire [31:0] br_redir_pc_id_1;
 wire        slot1_br_ok;
-wire        slot0_mem_mem, mem_waw_pair, slot1_mem_early, slot1_advance;
-wire        waw_pair_advance;
-reg         waw_kill_0_mem, waw_kill_0_wb;
 // slot-1 branch update (resolved in ID, predictor write captured now and
 // applied one cycle later)
 wire        id_br_cond_1, id_br_resolve_1;
@@ -310,13 +305,13 @@ wire [31:0] id_imm_1, id_src1_1, id_src2_1, alu_result_id_1;
 wire        id_csr_block_0;
 // Lane swap: an older ALU/mul/branch may be paired with a younger load/store by
 // giving the load/store the normal slot-0 memory path and moving the older
-// instruction into slot 1.  The commit queue keeps program order through its
-// indices; no second memory port is added.
+// instruction into slot 1.  There is no second memory port; WB/debug present
+// the two lanes in program order (reversed for a swapped pair).
 wire        id_slot0_swap_ok;
 wire        id_pair_swap_ok;
 wire        id_swap_do;
 wire        id_swap_mul;
-reg         mem_swap, wb_swap, mem_inject_mul;
+reg         mem_swap, wb_swap;
 
 // MEM stage registers
 reg  [31:0] alu_result_mem_0, alu_result_mem_1;
@@ -380,32 +375,6 @@ wire [31:0] mul_result_0, mul_result_1;
 wire [31:0] div_result, div_quot, div_rem;
 wire        div_busy, div_is_signed, div_is_mod, div_start, div_reset;
 reg         div_started;
-
-// ---------------------------------------------------------------------------
-// commit queue (metadata-only retirement queue)
-// ---------------------------------------------------------------------------
-// RF writes stay in the WB stage and may happen out of program order.  This
-// queue is allocated in program order at issue and drained in program order to
-// the debug interface.  It is deliberately NOT part of any forwarding path:
-// consumers still read the RF / MEM / WB forwarding network.
-localparam CQ_DEPTH = 8;
-localparam CQ_AW    = 3;
-reg [31:0] cq_pc    [0:CQ_DEPTH-1];
-reg [ 4:0] cq_dest  [0:CQ_DEPTH-1];
-reg        cq_we    [0:CQ_DEPTH-1];
-reg [31:0] cq_wdata [0:CQ_DEPTH-1];
-reg        cq_done  [0:CQ_DEPTH-1];
-reg [CQ_AW-1:0] cq_head, cq_tail;
-reg [CQ_AW:0]   cq_count;
-reg [CQ_AW-1:0] cq_idx_0_mem, cq_idx_0_wb;
-reg [CQ_AW-1:0] cq_idx_1_mem, cq_idx_1_wb;
-wire cq_room1, cq_room2;
-wire [CQ_AW-1:0] cq_head1, cq_trunc_idx, cq_trunc_tail, cq_trunc_diff;
-wire [CQ_AW:0]   cq_trunc_count, cq_enq_count;
-wire [CQ_AW:0]   cq_retire_count, cq_used_after_retire;
-wire             cq_head_done, cq_head1_done;
-wire             cq_trunc, cq_retire0, cq_retire1;
-integer          cq_i;
 
 // forwarding
 reg         fw_valid_id_0;
@@ -551,19 +520,12 @@ reg  [31:0] br_pend_tgt;                // ... and where to
 reg         br_pend_took;               // the branch left ID on that cycle
 reg         br_pend_1;                  // ... or from slot 1 (mutually exclusive)
 reg         br_pend_shift;              // the queue shifted >= 1: slot-1 ID lane must go
-reg         br_pend_inj;                // ... branch was injected into physical slot 1
 
 // A swapped pair puts the older slot-0 branch in physical slot 1 and the
 // younger slot-0 memory op in physical slot 0.  On a branch miss, kill the
 // younger memory lane (physical slot 0), not the branch lane.
 wire swap_branch_redirect = ~ wb_flush & br_pend & br_pend_took
                           & ~ br_pend_1 & mem_swap;
-// A branch injected from ID slot 0 into physical slot 1 is also the branch
-// itself, so its redirect must keep physical slot 1 and kill only younger
-// instructions; the older slot-0 memory survives.
-wire inject_branch_redirect = ~ wb_flush & br_pend & br_pend_took
-                            & ~ br_pend_1 & br_pend_inj;
-wire branch_lane1_redirect = swap_branch_redirect | inject_branch_redirect;
 
 assign br_miss_id = br_miss_id_0 | br_miss_id_1;
 
@@ -571,14 +533,9 @@ always @(posedge clk) begin
     if (br_miss_id) begin
         br_pend_tgt   <= br_miss_id_1 ? br_redir_pc_id_1 : br_redir_pc_id_0;
         br_pend_1     <= br_miss_id_1;
-        br_pend_took  <= br_miss_id_1 ? id_issue_1 : (id_issue_0 | id_inject_br);
-        br_pend_shift <= br_miss_id_1 ? (id_issue_0 | id_inject) : 1'b1;
+        br_pend_took  <= br_miss_id_1 ? id_issue_1 : id_issue_0;
+        br_pend_shift <= br_miss_id_1 ? id_issue_0 : 1'b1;
     end
-end
-
-always @(posedge clk) begin
-    if (reset) br_pend_inj <= 1'b0;
-    else       br_pend_inj <= br_miss_id & ~ br_miss_id_1 & id_inject_br;
 end
 
 always @(posedge clk) begin
@@ -598,7 +555,7 @@ assign flush   = wb_flush ? 4'b0111 :                    // IF / ID / MEM die, W
 assign flush_slot_0 = flush | {1'b0, swap_branch_redirect, 2'b00};
 assign flush_slot_1 = flush | {wb_flush,
                                br_pend_took & br_pend & ~ br_pend_1
-                                 & ~ branch_lane1_redirect,              // MEM
+                                 & ~ swap_branch_redirect,               // MEM
                                br_pend & (br_pend_1 ? br_pend_shift : 1'b1), // ID
                                1'b0};
 assign flush_slot_2 = flush | {2'b0, br_pend, 1'b0};
@@ -681,90 +638,9 @@ end
 // ---- issue = dequeue from the ID queue ------------------------------------
 // Slot 0 leaves ID when neither ID (its operands) nor MEM blocks; slot 1 also
 // needs its own qualification.
-assign cq_room1 = (cq_used_after_retire < CQ_DEPTH);
-assign cq_room2 = (cq_used_after_retire < (CQ_DEPTH - 1));
-assign id_issue_0 = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & ~ csr_ser_busy
-                  & cq_room1;
+assign id_issue_0 = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & ~ csr_ser_busy;
 assign id_issue_1 = cur_valid_1[ID] & ~ id_fw_pending_0 & ~ stall[MEM] & id_issue_1_ok
-                  & ~ csr_ser_busy & cq_room2 & id_issue_0;
-
-// ---- controlled out-of-order lane 1 --------------------------------------
-// Only when the MEM slot 0 is a load/store may lane 1 run ahead: either the
-// paired slot 1 is drained to WB while slot 0 is still waiting in MEM, or an
-// independent ALU/MUL/branch ID slot 0 is injected into the free lane 1.  This also
-// applies to a swapped pair: its older instruction is in slot 1, advances and
-// carries wb_swap, after which mem_swap clears and the remaining slot 0 is
-// older than newly injected slot 1 instructions.  An older exception and any
-// redirect flush stop it; for a non-swapped pair a WAW with the waiting load
-// sets the kill bit that suppresses the older RF write.
-assign slot0_mem_mem = cur_valid_0[MEM] & mem_en_0;
-assign mem_waw_pair  = gr_we_0[MEM] & gr_we_1[MEM]
-                     & (dest_0[MEM] != 5'd0) & (dest_0[MEM] == dest_1[MEM]);
-assign slot1_mem_early = DUAL_EN & slot0_mem_mem & ~ mem_excp_0
-                       & ~ flush[MEM] & ~ wb_flush;
-assign slot1_advance = cur_valid_1[MEM] & (allow[MEM] | slot1_mem_early);
-
-// A younger WAW is allowed to pass the waiting slot-0 memory instruction.  Once
-// it leaves MEM (either alone as an early advance, or together with the memory
-// instruction when allow[MEM] is set), the older memory instruction's physical
-// RF write must be suppressed.  The old value is still reported through the CQ
-// so difftest/trace keeps the architectural write order.  While the swap marker
-// is set, slot 1 is the older instruction, so the kill is suppressed until the
-// older slot-1 instruction advances and mem_swap clears.
-assign waw_pair_advance = slot0_mem_mem & mem_waw_pair & slot1_advance
-                        & ~ mem_excp_0 & ~ mem_swap;
-
-always @(posedge clk) begin
-    if (reset | flush[MEM])
-        waw_kill_0_mem <= 1'b0;
-    else if (allow[MEM])
-        waw_kill_0_mem <= 1'b0;
-    else if (waw_pair_advance)
-        waw_kill_0_mem <= 1'b1;
-end
-
-always @(posedge clk) begin
-    if (reset)
-        waw_kill_0_wb <= 1'b0;
-    else
-        waw_kill_0_wb <= (waw_kill_0_mem
-                          | (waw_pair_advance & allow[MEM]))
-                         & ~ flush[MEM];
-end
-
-// An ALU-only slot 0 may bypass a stalled MEM load/store through the free
-// lane 1 (MUL and branch are handled by the injection tests below).  It must not be exceptional (including interrupts) and must not
-// depend on the waiting load.  A WAW against the waiting load reaches MEM lane
-// 1 and then kills the older load's RF write when it passes it.
-assign id_alu_only_0 = (| id_alu_op_0) & ~ id_br_is_0 & ~ id_csr_block_0
-                     & ~ id_mem_en_0 & ~ (| id_md_op_0) & ~ id_excp_cause_0;
-
-// MUL injection includes mul.w/mulh.w/mulh.wu but not DIV/MOD.
-assign id_inject_mul_ok = (| id_md_op_0[2:0])
-                        & ~ (| id_md_op_0[6:3])
-                        & ~ id_br_is_0
-                        & ~ id_csr_block_0
-                        & ~ id_mem_en_0
-                        & ~ id_excp_cause_0;
-
-// Branch injection is allowed even on a mispredict; the redirect is kept
-// separate from the normal slot-0 branch by br_pend_inj below.  A branch that
-// has already resolved is also allowed: it has no pending prediction update.
-assign id_inject_br_ok = id_br_is_0
-                       & ~ br_pend
-                       & ~ id_csr_block_0
-                       & ~ id_mem_en_0
-                       & ~ (| id_md_op_0)
-                       & ~ id_excp_cause_0;
-
-assign id_inject = cur_valid_0[ID] & ~ id_fw_pending_0 & ~ csr_ser_busy
-                 & ~ allow[MEM] & cur_valid_0[MEM] & mem_en_0
-                 & ~ mem_excp_0 & ~ premem_excp_0
-                 & (id_alu_only_0 | id_inject_mul_ok | id_inject_br_ok)
-                 & cq_room1
-                 & (~ cur_valid_1[MEM] | slot1_advance);
-assign id_inject_mul = id_inject & id_inject_mul_ok;
-assign id_inject_br  = id_inject & id_inject_br_ok;
+                  & ~ csr_ser_busy & id_issue_0;
 
 // ---- next_valid -----------------------------------------------------------
 // The source of the ID bit is the ID queue fill (id_next_valid_k) instead of
@@ -774,12 +650,9 @@ assign next_valid_0 = {cur_valid_0[MEM] & allow[MEM],                  // -> WB
                        id_next_valid_0,                        // -> ID
                        allow[IF] ? 1'b1 : cur_valid_0[IF]};    // -> IF
 
-// lane 1: independent advance/refill path.  When slot 0 is a stalled memory
-// instruction, lane 1 can go to WB (slot1_advance) and an ALU/MUL/branch ID
-// slot 0 can be injected into its place in the same cycle.
-assign next_valid_1 = {slot1_advance,                                   // -> WB
-                       id_issue_1 | id_inject
-                         | (cur_valid_1[MEM] & ~ slot1_advance),        // -> MEM
+// lane 1 follows lane 0 in program order; no independent advance/injection.
+assign next_valid_1 = {cur_valid_1[MEM] & allow[MEM],                  // -> WB
+                       allow[MEM] ? id_issue_1 : cur_valid_1[MEM],      // -> MEM
                        id_next_valid_1,                                 // -> ID
                        1'b0};
 
@@ -883,7 +756,7 @@ assign if_abort      = if_excp | flush[IF];
 //   otherwise                        -> stall[IF] = 1, IF is blocked
 // ===========================================================================
 
-assign id_deq  = {1'b0, id_issue_0} + {1'b0, id_issue_1} + {1'b0, id_inject};
+assign id_deq  = {1'b0, id_issue_0} + {1'b0, id_issue_1};
 assign id_occ  = {1'b0, cur_valid_0[ID]} + {1'b0, cur_valid_1[ID]} + {1'b0, cur_valid_2[ID]};
 assign id_tail = id_occ - id_deq;              // enqueue base = occupancy after the dequeue
 
@@ -1062,9 +935,8 @@ assign cur_div_pos_0 = div_pos_0 & ~ flush[MEM];
 assign next_mul_pos_0 = (id_issue_0 & ~ id_swap_mul & (| id_md_op_0[2:0]))
                       | (~allow[MEM] & cur_mul_pos_0);
 assign next_mul_pos_1 = id_swap_mul
-                      | id_inject_mul
                       | (id_issue_1 & (| id_md_op_1[2:0]))
-                      | (~allow[MEM] & cur_valid_1[MEM] & cur_mul_pos_1 & ~ slot1_mem_early);
+                      | (~allow[MEM] & cur_valid_1[MEM] & cur_mul_pos_1);
 assign next_div_pos_0 = (id_issue_0 & (| id_md_op_0[6:3])) | (~allow[MEM] & cur_div_pos_0);
 
 always @(posedge clk) begin
@@ -1385,18 +1257,20 @@ assign slot1_br_ok = ~ (id_br_is_0 | pred_id_0);
 // instruction moves to slot 1.  Branch+memory pairs even on a mispredict; the
 // swap-aware redirect kills the younger memory lane and keeps the older branch.
 // CSR/privileged, DIV and memory+memory pairs stay on the old paths.
-wire id_slot0_mul = | id_md_op_0[2:0];
+wire id_slot0_mul;
+wire id_slot0_branch_ok;
 // A branch may pair with a following load/store even on a mispredict.  The
 // branch miss is handled one cycle later by the swap-aware redirect logic
 // (kill the younger physical slot 0 memory op, keep the older slot 1 branch).
-wire id_slot0_branch_ok = id_br_is_0 & id_br_valid_0;
+assign id_slot0_mul = | id_md_op_0[2:0];
+assign id_slot0_branch_ok = id_br_is_0 & id_br_valid_0;
 assign id_slot0_swap_ok = (id_slot0_mul
                            | ((| id_alu_op_0) & ~ id_br_is_0)
                            | id_slot0_branch_ok)
                         & ~ id_csr_block_0
                         & ~ id_mem_en_0
                         & ~ (| id_md_op_0[6:3])
-                        & ~ id_excp_cause_0;
+                        & ~ (| id_excp_cause_0);
 assign id_pair_swap_ok = DUAL_EN
                        & id_slot0_swap_ok
                        & id_legal_1
@@ -1616,8 +1490,7 @@ end
 assign id_fw1_hit_mem_slot1_0 = valid_1[MEM] & gr_we_1[MEM] & id_src1_used_0
                        & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_1[MEM]);
 assign id_fw1_hit_mem_slot0_0 = valid_0[MEM] & gr_we_0[MEM] & id_src1_used_0
-                       & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_0[MEM])
-                       & ~ waw_kill_0_mem;
+                       & (id_rf_raddr1_0 != 5'd0) & (id_rf_raddr1_0 == dest_0[MEM]);
 
 // Age-aware MEM bypass: in a swapped pair physical slot 0 is the younger
 // load/store, so it wins over the older ALU/MUL in physical slot 1.
@@ -1637,8 +1510,7 @@ assign id_fw1_data_0   = ({32{id_fw1_sel_mem_slot1_0}} & fw_data_mem_1) |
 assign id_fw2_hit_mem_slot1_0 = valid_1[MEM] & gr_we_1[MEM] & id_src2_used_0
                        & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == dest_1[MEM]);
 assign id_fw2_hit_mem_slot0_0 = valid_0[MEM] & gr_we_0[MEM] & id_src2_used_0
-                       & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == dest_0[MEM])
-                       & ~ waw_kill_0_mem;
+                       & (id_rf_raddr2_0 != 5'd0) & (id_rf_raddr2_0 == dest_0[MEM]);
 
 assign id_fw2_sel_mem_slot1_0 = mem_swap ? (id_fw2_hit_mem_slot1_0 & ~ id_fw2_hit_mem_slot0_0)
                                          : id_fw2_hit_mem_slot1_0;
@@ -1660,8 +1532,7 @@ assign id_fw1_hit_id_slot0_1 = valid_0[ID] & id_gr_we_0 & id_src1_used_1
 assign id_fw1_hit_mem_slot1_1 = valid_1[MEM] & gr_we_1[MEM] & id_src1_used_1
                        & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_1[MEM]);
 assign id_fw1_hit_mem_slot0_1 = valid_0[MEM] & gr_we_0[MEM] & id_src1_used_1
-                       & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_0[MEM])
-                       & ~ waw_kill_0_mem;
+                       & (id_rf_raddr1_1 != 5'd0) & (id_rf_raddr1_1 == dest_0[MEM]);
 
 assign id_fw1_sel_id_slot0_1  = id_fw1_hit_id_slot0_1;
 assign id_fw1_sel_mem_slot1_1 = ~ id_fw1_hit_id_slot0_1 &
@@ -1686,8 +1557,7 @@ assign id_fw2_hit_id_slot0_1 = valid_0[ID] & id_gr_we_0 & id_src2_used_1
 assign id_fw2_hit_mem_slot1_1 = valid_1[MEM] & gr_we_1[MEM] & id_src2_used_1
                        & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_1[MEM]);
 assign id_fw2_hit_mem_slot0_1 = valid_0[MEM] & gr_we_0[MEM] & id_src2_used_1
-                       & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_0[MEM])
-                       & ~ waw_kill_0_mem;
+                       & (id_rf_raddr2_1 != 5'd0) & (id_rf_raddr2_1 == dest_0[MEM]);
 
 assign id_fw2_sel_id_slot0_1  = id_fw2_hit_id_slot0_1;
 assign id_fw2_sel_mem_slot1_1 = ~ id_fw2_hit_id_slot0_1 &
@@ -1710,7 +1580,7 @@ assign id_fw_pending_1 = id_fw1_pend_1 | id_fw2_pend_1;
 
 always @(posedge clk) begin
     if (reset) fw_valid_id_0 <= 1'b0;
-    else if (allow[MEM] | id_inject) fw_valid_id_0 <= 1'b0;
+    else if (allow[MEM]) fw_valid_id_0 <= 1'b0;
     else fw_valid_id_0 <= ~ id_fw_pending_0 & ~ id_mem_en_0 & ~ id_csr_ctl_0[CSR_WB] & ~|id_md_op_0 & valid_0[ID];
 end
 
@@ -1747,7 +1617,7 @@ alu_slot1 u_alu_1(
 // mux into the slot-1 multiplier.
 mul u_mul_0(
     .clk    (clk            ),
-    .allow  (id_issue_0 | id_inject_mul),
+    .allow  (id_issue_0     ),
     .src1   (id_src1_0      ),
     .src2   (id_src2_0      ),
     .md_op  (id_md_op_0     ),
@@ -1829,18 +1699,6 @@ always @(posedge clk) begin
         alu_result_mem_1 <= id_swap_do ? alu_result_id_0 : alu_result_id_1;
         gr_we_1[MEM]     <= id_swap_do ? id_gr_we_0 : id_gr_we_1;
         dest_1[MEM]      <= id_swap_do ? id_dest_0 : id_dest_1;
-        cq_idx_1_mem     <= id_swap_do ? cq_tail
-                                      : (id_issue_1 ? (cq_tail + 3'd1) : 3'd0);
-    end
-    else if (id_inject) begin
-        pc_1[MEM]         <= pc_0[ID];
-        alu_result_mem_1 <= alu_result_id_0;
-        gr_we_1[MEM]     <= id_gr_we_0;
-        dest_1[MEM]      <= id_dest_0;
-        cq_idx_1_mem     <= cq_tail;
-    end
-    if (allow[MEM]) begin
-        cq_idx_0_mem <= id_swap_do ? (cq_tail + 3'd1) : cq_tail;
     end
 end
 
@@ -1851,26 +1709,8 @@ always @(posedge clk) begin
     end
     else begin
         if (allow[MEM]) mem_swap <= id_swap_do;
-        // In a swapped pair slot 1 is the older instruction.  Once it either
-        // advances to WB or is replaced by an injected (younger) ID
-        // instruction, slot 0 is the older lane again; clear the pair swap
-        // marker so the normal WAW kill logic applies to slot 0 vs the new
-        // slot 1.  wb_swap still captures the old marker for the older
-        // instruction that leaves this cycle.
-        else if (slot1_advance | id_inject) mem_swap <= 1'b0;
         wb_swap <= mem_swap;
     end
-end
-
-// An injected MUL is computed by the slot-0 multiplier (the older memory in
-// slot 0 leaves that multiplier idle) and its product is moved to MEM lane 1.
-// This is the same result-swap trick as mem_swap, but for an injected
-// instruction rather than a paired A/B swap.
-always @(posedge clk) begin
-    if (reset | flush_slot_1[MEM]) mem_inject_mul <= 1'b0;
-    else if (allow[MEM])       mem_inject_mul <= 1'b0;
-    else if (id_inject_mul)    mem_inject_mul <= 1'b1;
-    else if (slot1_advance | id_inject) mem_inject_mul <= 1'b0;
 end
 
 // ===========================================================================
@@ -1999,8 +1839,8 @@ assign result_mem_0 = ({32{cur_mul_pos_0}} & mul_result_0) |
 
 // A swapped MUL computes in u_mul_0 but its product belongs to physical lane
 // 1; the slot-1 multiplier is used only by non-swapped slot-1 MULs.
-assign result_mem_1 = ({32{cur_mul_pos_1 & ~ mem_swap & ~ mem_inject_mul}} & mul_result_1) |
-                      ({32{cur_mul_pos_1 & (mem_swap | mem_inject_mul)}} & mul_result_0) |
+assign result_mem_1 = ({32{cur_mul_pos_1 & ~ mem_swap}} & mul_result_1) |
+                      ({32{cur_mul_pos_1 &   mem_swap}} & mul_result_0) |
                       ({32{~ cur_mul_pos_1}} & alu_result_mem_1);
 
 // The WB payload always mirrors MEM (allow[WB] is always 1); valid_wb_* is the
@@ -2022,8 +1862,6 @@ always @(posedge clk) begin
     excp_cause_0[WB] <= mem_excp_cause_0;
     csr_wdata_0[WB]  <= csr_wdata_0[MEM];
     csr_mask_0[WB]   <= csr_mask_0[MEM];
-    cq_idx_0_wb      <= cq_idx_0_mem;
-    cq_idx_1_wb      <= cq_idx_1_mem;
     wb_excp_badv     <= (excp_cause_0[MEM][EXCP_ALE] | (| mem_tlb_cause))
                         ? alu_result_mem_0 : pc_0[MEM];
 end
@@ -2048,8 +1886,7 @@ end
 // are identical: cur_valid_1[WB] == valid_1[WB] & ~wb_flush.
 assign rf_we_0_arch = gr_we_0[WB] && valid_0[WB] && ~ csr_ctl_0[WB][CSR_EXCP]
                     && ~ csr_ctl_0[WB][CSR_WB];
-// Physical RF write: a younger WAW has already replaced the result.
-assign rf_we_0    = rf_we_0_arch && ~ waw_kill_0_wb;
+assign rf_we_0    = rf_we_0_arch;
 assign rf_waddr_0 = dest_0[WB];
 assign rf_wdata_0 = result_wb_0;
 
@@ -2437,124 +2274,35 @@ mmu u_mmu(
 // ===========================================================================
 
 // ===========================================================================
-// commit queue: allocate in program order at issue, complete at WB, and
-// retire in program order to the debug interface.  It stores only retirement
-// metadata; it is not read by the forwarding network.
-// ===========================================================================
-assign cq_enq_count = {3'b0, id_issue_0} + {3'b0, id_issue_1}
-                    + {3'b0, id_inject};
+// WB is now fully in order: no commit queue is needed.  Present the two
+// lanes in program order, reversing them for a swapped pair.  The only special
+// case is a WB redirect: the trigger (or the older swapped lane) retires, while
+// any younger WB lane is dropped.
+wire dbg0_valid = wb_swap ? valid_1[WB] : valid_0[WB];
+wire dbg1_valid = wb_flush ? 1'b0
+                           : (wb_swap ? valid_0[WB] : valid_1[WB]);
 
-assign cq_head1     = cq_head + 3'd1;
-assign cq_head_done = (cq_count != 0) & cq_done[cq_head];
-assign cq_head1_done= (cq_count > 1) & cq_done[cq_head1];
+wire [31:0] dbg0_pc = wb_swap ? pc_1[WB] : pc_0[WB];
+wire [31:0] dbg1_pc = wb_swap ? pc_0[WB] : pc_1[WB];
+wire        dbg0_we = wb_swap ? rf_we_1 : (rf_we_0_arch | rf_we_csr);
+wire        dbg1_we = wb_swap ? (rf_we_0_arch | rf_we_csr) : rf_we_1;
+wire [ 4:0] dbg0_wnum = wb_swap ? dest_1[WB] : dest_0[WB];
+wire [ 4:0] dbg1_wnum = wb_swap ? dest_0[WB] : dest_1[WB];
+wire [31:0] dbg0_wdata = wb_swap ? result_wb_1
+                                 : (rf_we_csr ? rf_wdata_csr : result_wb_0);
+wire [31:0] dbg1_wdata = wb_swap ? (rf_we_csr ? rf_wdata_csr : result_wb_0)
+                                 : result_wb_1;
 
-// A WB redirect (exception / ertn / TLB / cacop) discards everything younger
-// than the trigger in WB.  A slot-0 branch redirect discards the paired slot 1
-// that was issued in the same cycle; its branch entry stays at the tail.
-assign cq_trunc     = wb_flush
-                    | (br_pend & br_pend_took & ~ br_pend_1);
-assign cq_trunc_idx = wb_flush ? cq_idx_0_wb
-                    : (branch_lane1_redirect ? cq_idx_1_mem : cq_idx_0_mem);
-assign cq_trunc_diff= cq_trunc_idx - cq_head;
-wire   cq_swap_exc  = wb_flush & wb_swap;
-assign cq_trunc_tail = cq_swap_exc ? cq_idx_0_wb : (cq_trunc_idx + 3'd1);
-assign cq_trunc_count = cq_swap_exc ? {1'b0, cq_trunc_diff}
-                                    : ({1'b0, cq_trunc_diff} + 4'd1);
+assign debug_wb_pc       = dbg0_valid ? dbg0_pc : 32'b0;
+assign debug_wb_rf_we    = {4{dbg0_valid & dbg0_we}};
+assign debug_wb_rf_wnum  = dbg0_valid ? dbg0_wnum : 5'b0;
+assign debug_wb_rf_wdata = dbg0_valid ? dbg0_wdata : 32'b0;
+assign debug_wb_valid    = dbg0_valid;
 
-assign cq_retire0 = ~ cq_trunc & cq_head_done;
-assign cq_retire1 = ~ cq_trunc & cq_head_done & cq_head1_done;
-assign cq_retire_count = cq_retire1 ? 4'd2 :
-                         cq_retire0 ? 4'd1 : 4'd0;
-assign cq_used_after_retire = cq_count - cq_retire_count;
-
-always @(posedge clk) begin
-    if (reset) begin
-        cq_head  <= 3'd0;
-        cq_tail  <= 3'd0;
-        cq_count <= 4'd0;
-        for (cq_i = 0; cq_i < CQ_DEPTH; cq_i = cq_i + 1) begin
-            cq_pc[cq_i]    <= 32'b0;
-            cq_dest[cq_i]  <= 5'b0;
-            cq_we[cq_i]    <= 1'b0;
-            cq_wdata[cq_i] <= 32'b0;
-            cq_done[cq_i]  <= 1'b0;
-        end
-    end
-    else begin
-        if (cq_trunc) begin
-            cq_tail  <= cq_trunc_tail;
-            cq_count <= cq_trunc_count;
-            // A swapped pair may take an exception from its younger slot-0
-            // load/store.  Slot 1 is the older ALU/MUL and must still complete
-            // and be reported to the trace; slot 0 (the faulting memory op)
-            // and everything younger are dropped.
-            if (cq_swap_exc && valid_1[WB]) begin
-                cq_done[cq_idx_1_wb]  <= 1'b1;
-                cq_we[cq_idx_1_wb]    <= rf_we_1;
-                cq_wdata[cq_idx_1_wb] <= rf_wdata_1;
-            end
-        end
-        else begin
-            cq_tail  <= cq_tail + cq_enq_count[2:0];
-            cq_head  <= cq_head + (cq_retire1 ? 3'd2 :
-                                   cq_retire0 ? 3'd1 : 3'd0);
-            cq_count <= cq_count + cq_enq_count
-                      - (cq_retire1 ? 4'd2 :
-                         cq_retire0 ? 4'd1 : 4'd0);
-        end
-
-        // allocation (program order: slot 0, then slot 1 / injection)
-        if (id_issue_0 & ~ cq_trunc) begin
-            cq_pc[cq_tail]    <= pc_0[ID];
-            cq_dest[cq_tail]  <= id_dest_0;
-            cq_we[cq_tail]    <= 1'b0;
-            cq_wdata[cq_tail] <= 32'b0;
-            cq_done[cq_tail]  <= 1'b0;
-        end
-        if (id_issue_1 & ~ cq_trunc) begin
-            cq_pc[cq_tail + 3'd1]    <= pc_1[ID];
-            cq_dest[cq_tail + 3'd1]  <= id_dest_1;
-            cq_we[cq_tail + 3'd1]    <= 1'b0;
-            cq_wdata[cq_tail + 3'd1] <= 32'b0;
-            cq_done[cq_tail + 3'd1]  <= 1'b0;
-        end
-        if (id_inject & ~ cq_trunc) begin
-            cq_pc[cq_tail]    <= pc_0[ID];
-            cq_dest[cq_tail]  <= id_dest_0;
-            cq_we[cq_tail]    <= 1'b0;
-            cq_wdata[cq_tail] <= 32'b0;
-            cq_done[cq_tail]  <= 1'b0;
-        end
-
-        // completion at WB, in any order
-        if (cur_valid_0[WB]) begin
-            cq_done[cq_idx_0_wb]  <= 1'b1;
-            // Keep the architectural write for trace/difftest even when the
-            // physical RF write was suppressed by a younger WAW.
-            cq_we[cq_idx_0_wb]    <= rf_we_0_arch | rf_we_csr;
-            cq_wdata[cq_idx_0_wb] <= rf_we_csr ? rf_wdata_csr : rf_wdata_0;
-        end
-        if (cur_valid_1[WB]) begin
-            cq_done[cq_idx_1_wb]  <= 1'b1;
-            cq_we[cq_idx_1_wb]    <= rf_we_1;
-            cq_wdata[cq_idx_1_wb] <= rf_wdata_1;
-        end
-    end
-end
-
-assign debug_wb_pc       = cq_retire0 ? cq_pc[cq_head] : 32'b0;
-assign debug_wb_rf_we    = {4{cq_retire0 & cq_we[cq_head]}};
-assign debug_wb_rf_wnum  = cq_retire0 ? cq_dest[cq_head] : 5'b0;
-assign debug_wb_rf_wdata = cq_retire0 ? cq_wdata[cq_head] : 32'b0;
-
-assign debug_wb_pc_1       = cq_retire1 ? cq_pc[cq_head1] : 32'b0;
-assign debug_wb_rf_we_1    = {4{cq_retire1 & cq_we[cq_head1]}};
-assign debug_wb_rf_wnum_1  = cq_retire1 ? cq_dest[cq_head1] : 5'b0;
-assign debug_wb_rf_wdata_1 = cq_retire1 ? cq_wdata[cq_head1] : 32'b0;
-
-// chiplab's sync_from_exp.sh patches these two internal names into the extra
-// commit-valid debug ports it adds to the copied wrapper.
-wire debug_retire_valid_0 = cq_retire0;
-wire debug_retire_valid_1 = cq_retire1;
+assign debug_wb_pc_1       = dbg1_valid ? dbg1_pc : 32'b0;
+assign debug_wb_rf_we_1    = {4{dbg1_valid & dbg1_we}};
+assign debug_wb_rf_wnum_1  = dbg1_valid ? dbg1_wnum : 5'b0;
+assign debug_wb_rf_wdata_1 = dbg1_valid ? dbg1_wdata : 32'b0;
+assign debug_wb_valid_1    = dbg1_valid;
 
 endmodule
