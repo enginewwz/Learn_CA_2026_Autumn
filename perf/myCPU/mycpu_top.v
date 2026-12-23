@@ -524,7 +524,10 @@ reg         br_pend_shift;              // the queue shifted >= 1: slot-1 ID lan
 
 // A swapped pair puts the older slot-0 branch in physical slot 1 and the
 // younger slot-0 memory op in physical slot 0.  On a branch miss, kill the
-// younger memory lane (physical slot 0), not the branch lane.
+// younger memory lane (physical slot 0), not the branch lane.  The redirect
+// is registered in br_pend: the memory op is allowed into MEM normally and is
+// aborted there one cycle later by mem_abort, so premem_req must not depend
+// combinationally on the ID-stage branch miss.
 wire swap_branch_redirect = ~ wb_flush & br_pend & br_pend_took
                           & ~ br_pend_1 & mem_swap;
 
@@ -1664,11 +1667,7 @@ assign premem_va_lo = id_swap_do ? alu_result_adder_lo_id_1
 assign premem_req   = cur_valid_0[ID] & ~ id_fw_pending_0
                     & (id_swap_do ? id_mem_en_1 : (id_mem_en_0 | inst_cacop_0))
                     & ~ (id_swap_do ? premem_excp_1 : premem_excp_0)
-                    & ~ div_stall & ~ csr_ser_busy
-                    // A mispredicted branch in a swapped pair makes its
-                    // following memory op wrong-path.  It will be killed in
-                    // MEM next cycle; do not start a cache/TLB request now.
-                    & ~ (id_swap_do & id_br_is_0 & br_miss_id_0);
+                    & ~ div_stall & ~ csr_ser_busy;
 
 always @(posedge clk) begin
     if (allow[MEM]) begin
