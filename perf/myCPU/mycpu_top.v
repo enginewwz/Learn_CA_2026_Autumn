@@ -1399,8 +1399,15 @@ end
 // wrong-path fetch is killed as soon as possible; br_pend_took/br_pend_shift
 // keep the redirect from eating a branch that is still sitting in ID.
 assign id_br_base_1  = id_br_base_is_rj_1 ? id_fw1_data_1 : pc_1[ID];
+// Do not resolve a slot-1 branch against a slot-0 result that is not available
+// through ID forwarding.  CSR/load/mul/div results become available later, and
+// fw_valid_id_0 is registered, so in the first cycle of a new slot-0
+// instruction it may still describe the previous one.
 assign id_br_valid_1 = cur_valid_1[ID] & ~ id_br_sent_1 & ~ id_fw_pending_1 & slot1_br_ok
-                     & ~ id_skid_hit_1 & ~ br_pend & ~ csr_ser_busy;
+                     & ~ id_skid_hit_1 & ~ id_csr_block_0
+                     & ~ ((id_fw1_hit_id_slot0_1 | id_fw2_hit_id_slot0_1)
+                          & (id_mem_en_0 | (| id_md_op_0)))
+                     & ~ br_pend & ~ csr_ser_busy;
 
 // "already resolved" flag of the instruction in slot 1: cleared whenever its
 // lane gets new content (slot 1 <- slot 2 / bubble / fetch), otherwise set by a
